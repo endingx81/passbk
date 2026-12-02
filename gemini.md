@@ -54,6 +54,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **이름 변경**: PassBreak → PassBk (위 "프로젝트" 항목 참조). 데이터 폴더 자동 마이그레이션 포함.
 - **마이그레이션 로직 수정 (같은 날)**: 첫 버전은 "새 폴더가 없을 때만 옛 폴더를 옮김" 조건이라, 새 폴더가 이미 비어 있게 만들어진 경우 마이그레이션이 안 됨 (migtest로 확인: version '' / john.exe NO). 조건을 "새 위치에 john.exe가 없고 옛 위치에 있으면"으로 바꾸고, 비어 있는 새 John/Wordlists는 지운 뒤 옮김. migtest 재검증: version 'v1.9.1-ce' / john.exe YES, 옛 폴더 소멸 확인.
 - **빌드**: PassBk.exe 382,464 bytes, v1.1.1.0. Setup: `PassBkSetup.exe` 2,913,722 bytes + `PassBkSetup.zip` 2,670,790 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 `main`, HEAD 311d24a. 태그 v1.1.1, 릴리즈 id 465853847 (에셋 2개). git 명령은 사용자 명시 지시 없이 금지 (이번 연결·릴리즈는 사용자 지시로 수행).
 - **참고**: 기존에 설치된 구 PassBreak(C:\Program Files\PassBreak)는 새 설치와 폴더가 달라서 그대로 남음 — Windows 설정에서 제거해야 함.
 - JtR 1.9.1-ce + Cyclone/RockYou 사전 온디맨드 다운로드.
 
