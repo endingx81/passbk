@@ -1,0 +1,92 @@
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+
+#pragma code_page(65001) // UTF-8
+
+// 1. Main Window (Crack Password Dialog)
+IDD_CRACK_PASSWORD DIALOGEX 0, 0, 420, 320
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+CAPTION "PassBk - 암호 해제"
+FONT 9, "맑은 고딕", 400, 0, 0x1
+BEGIN
+    LTEXT           "대상 파일:", IDC_STATIC, 12, 10, 50, 12
+    LTEXT           "파일을 선택하세요.", IDC_CRACK_LBL_TARGET, 62, 10, 268, 12, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
+    PUSHBUTTON      "파일 선택...", IDC_CRACK_BTN_BROWSE_FILE, 336, 8, 72, 14
+
+    GROUPBOX        "탐색 방식", IDC_STATIC, 12, 28, 396, 132
+    CONTROL         "사전 파일로 찾기", IDC_CRACK_RADIO_WORDLIST, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 22, 42, 110, 12
+    COMBOBOX        IDC_CRACK_CMB_WORDLIST, 22, 58, 220, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "사전 선택...", IDC_CRACK_BTN_BROWSE_WORDLIST, 250, 58, 70, 14
+    PUSHBUTTON      "Cyclone 받기 (667MB)", IDC_CRACK_BTN_DOWNLOAD_CYCLONE, 22, 78, 130, 14
+    PUSHBUTTON      "RockYou 받기 (133MB)", IDC_CRACK_BTN_DOWNLOAD_ROCKYOU, 160, 78, 130, 14
+    CONTROL         "", IDC_CRACK_PROG_BAR, PROGRESS_CLASS, PBS_SMOOTH | WS_BORDER, 22, 98, 376, 10
+    LTEXT           "", IDC_CRACK_LBL_STATUS, 22, 112, 376, 12, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
+
+    CONTROL         "무차별 대입으로 찾기", IDC_CRACK_RADIO_BRUTE, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 22, 128, 130, 12
+    CONTROL         "숫자", IDC_CRACK_CHK_DIGITS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 160, 128, 45, 12
+    CONTROL         "소문자", IDC_CRACK_CHK_LOWER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 210, 128, 55, 12
+    CONTROL         "대문자", IDC_CRACK_CHK_UPPER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 270, 128, 55, 12
+    CONTROL         "기호", IDC_CRACK_CHK_SYMBOL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 330, 128, 45, 12
+    LTEXT           "길이:", IDC_STATIC, 22, 146, 30, 12
+    EDITTEXT        IDC_CRACK_EDT_MINLEN, 56, 144, 30, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "~", IDC_STATIC, 90, 146, 10, 12
+    EDITTEXT        IDC_CRACK_EDT_MAXLEN, 102, 144, 30, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "자리", IDC_STATIC, 136, 146, 25, 12
+
+    GROUPBOX        "진행 상황", IDC_STATIC, 12, 168, 396, 92
+    LTEXT           "현재 수준:", IDC_STATIC, 22, 184, 60, 12
+    LTEXT           "대기 중", IDC_CRACK_LBL_LEVEL, 86, 184, 312, 12, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
+    LTEXT           "시도 횟수:", IDC_STATIC, 22, 200, 60, 12
+    LTEXT           "-", IDC_CRACK_LBL_GUESSES, 86, 200, 140, 12
+    LTEXT           "속도:", IDC_STATIC, 232, 200, 40, 12
+    LTEXT           "-", IDC_CRACK_LBL_SPEED, 276, 200, 122, 12
+    LTEXT           "경과 시간:", IDC_STATIC, 22, 216, 60, 12
+    LTEXT           "-", IDC_CRACK_LBL_ELAPSED, 86, 216, 140, 12
+    LTEXT           "예상 남은 시간:", IDC_STATIC, 232, 216, 80, 12
+    LTEXT           "-", IDC_CRACK_LBL_ETA, 316, 216, 82, 12
+    LTEXT           "찾은 암호:", IDC_STATIC, 22, 234, 60, 12
+    LTEXT           "", IDC_CRACK_LBL_FOUND, 86, 234, 200, 12, SS_LEFTNOWORDWRAP
+    PUSHBUTTON      "이 암호로 압축 풀기", IDC_CRACK_BTN_EXTRACT, 292, 232, 106, 14
+
+    LTEXT           "John the Ripper:", IDC_STATIC, 12, 270, 80, 12
+    LTEXT           "미설치", IDC_CRACK_LBL_JTR_VERSION, 96, 270, 130, 12
+    PUSHBUTTON      "업데이트 확인", IDC_CRACK_BTN_CHECK_UPDATE, 240, 268, 80, 14
+    DEFPUSHBUTTON   "시작", IDC_CRACK_BTN_START, 232, 292, 60, 16
+    PUSHBUTTON      "중지", IDC_CRACK_BTN_STOP, 300, 292, 60, 16
+    PUSHBUTTON      "닫기", IDC_CRACK_BTN_CLOSE, 364, 292, 44, 16
+END
+
+// Version Info
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     1,1,1,0
+PRODUCTVERSION  1,1,1,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+FILEFLAGS       VS_FF_DEBUG
+#else
+FILEFLAGS       0x0L
+#endif
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "CompanyName",      "ai-open.kr"
+            VALUE "FileDescription",  "PassBk Password Recovery"
+            VALUE "FileVersion",      "1.1.1.0"
+            VALUE "InternalName",     "PassBk"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 ai-open.kr. All rights reserved."
+            VALUE "OriginalFilename", "PassBk.exe"
+            VALUE "ProductName",      "PassBk"
+            VALUE "ProductVersion",   "1.1.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0412, 0x04b0
+    END
+END

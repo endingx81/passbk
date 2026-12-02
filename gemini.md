@@ -1,0 +1,68 @@
+# PassBk — gemini.md
+
+압축 파일 암호 해제 전용 프로그램 (EasyZip에서 분리, 2026-12-02).
+John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암호를 찾는다.
+
+## 최우선 원칙
+1. **코딩 전 계획 먼저 제시** — 수정 전에 무엇을 바꿀지 사용자에게 먼저 설명한다.
+2. **실수 기록** — 수정 후 실수/교훈을 이 파일에 즉시 기록한다.
+
+## 프로젝트
+- 위치: `D:\coding\visualstudio\passbk`
+- C++ Win32 (Unicode, C++20), MSVC v143, x64 전용.
+- 버전: v1.0.0 (신규 프로그램).
+- 데이터 폴더: `%LOCALAPPDATA%\PassBk\` (John, Wordlists, session).
+- **이름 변경 (2026-12-02, 사용자 지시: "break는 너무 쎄니까 passbk로 변경해줘")**: PassBreak → PassBk (프로그램 이름 + 프로젝트 폴더 `passbreak` → `passbk` + 네임스페이스 + exe + Setup + 데이터 폴더). 옛 데이터 폴더(`%LOCALAPPDATA%\PassBreak`)는 첫 실행 때 통째로 `%LOCALAPPDATA%\PassBk`로 옮김 (JtR/사전 재다운로드 방지).
+- 소스 구조: `src\main.cpp`, `src\core\` (HttpDownload, JohnCracker, SevenZipHelper, WordlistManager), `src\ui\` (CrackPasswordDlg), `res\` (PassBk.rc, resource.h), `tools\7za.exe` (번들용).
+
+## 빌드
+- 절대 경로 MSBuild: `"C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" passbk.sln /p:Configuration=Release /p:Platform=x64`
+- 빌드 전 실행 중인 passbk.exe를 taskkill (LNK1104 함정).
+- 빌드 출력: `bin\Release\PassBk.exe` + `7za.exe` (post-build에서 tools\7za.exe 복사).
+- 빌드 로그는 `D:\tmp\`에 (프로젝트 폴더나 D: 루트에 쌓지 말 것).
+
+## 설치 파일 (Setup)
+- **빌드하면 무조건 설치 버전(Setup.exe)도 함께 만들 것.**
+- easyinstall: `D:\coding\visualstudio\easyinstall\bin\Release\easyinstall.exe -i "<bin\Release 폴더>" -o "<프로젝트 폴더>\PassBkSetup.exe" -n "PassBk" -v "<버전>" -p "ai-open.kr" -m "passbk.exe"`
+- 출력명: `PassBkSetup.exe` + `PassBkSetup.zip` (릴리즈 때는 둘 다 올릴 것).
+- 현재 버전 Setup은 프로젝트 폴더에 둘 것. 옛날 버전은 지우고 최신 것만 남길 것.
+
+## 동작 원리 (ZipRipper 방식)
+- John the Ripper는 Setup에 안 넣음 — 첫 사용 때 GitHub(openwall/john-packages)에서 `winX64_1_JtR.7z`를 받아 `%LOCALAPPDATA%\PassBk\John\`에 푼다 (약 28MB 다운로드, 122MB 전개).
+- 해시 추출: ZIP/RAR은 컴파일된 `zip2john.exe`/`rar2john.exe` (Perl 불필요). 7z/PDF는 `7z2john.pl`/`pdf2john.pl`이라 Strawberry Perl 포터블을 그때만 따로 받는다.
+- 사전은 별도 다운로드 (Setup에 안 넣음): Cyclone(667MB, download.weakpass.com) / RockYou(133MB, GitHub) / 직접 선택. 저장 위치 `%LOCALAPPDATA%\PassBk\Wordlists\`.
+- JtR 기본 사전(password.lst)은 JtR에 딸려 있어서 다운로드 없이 바로 쓸 수 있다.
+- 진행 표시: 사전 모드는 사전 이름+규칙, 무차별 대입은 현재 자리수+문자 종류 ("어떤 수준" 표시). 시도 횟수/속도/경과/예상 시간 표시. 찾으면 "이 암호로 압축 풀기" (7za.exe로 해제).
+
+## 버전 기록
+### v1.0.0 (2026-12-02)
+- 신규 프로그램. EasyZip v1.5.0으로 통합하려다 분리 결정 (사용자 지시).
+- EasyZip은 v1.4.1로 되돌림 (git checkout + 새 파일 삭제 + 클린 리빌드).
+- 기능: 도구 메뉴 대신 단독 실행. 파일 선택 → 사전/무차별 대입 → 찾은 암호로 7za 해제.
+- **테스트 완료 (2026-12-02)**: 콘솔 하네스(pbtest.exe)로 전체 체인 검증 — JtR 다운로드(27MB) → `%LOCALAPPDATA%\PassBk\John\` 전개 → 해시 추출 → 기본 사전(password.lst) 탐색 → **암호 "dragon" 1초 만에 찾음**. 7za로 해당 암호 해제 검증 완료 ("Everything is Ok"). PassBk.exe 357,888 bytes, PassBkSetup.exe 2,750,608 bytes, PassBkSetup.zip 2,508,280 bytes.
+
+## v1.1.0 — John the Ripper 업데이트 기능 (2026-12-02)
+- **요청**: "john the ripper는 다운받고 사전을 별도 다운하라고, john the ripper 업데이트 기능까지 넣을수있나?" — JtR은 첫 사용 시 다운로드, 사전은 별도 다운로드(기존 설계 유지) + 업데이트 기능 추가.
+- **동작**: 창 아래쪽에 "John the Ripper: v1.9.1-ce 설치됨" 표시 + "업데이트 확인" 버튼. 누르면 GitHub API(`openwall/john-packages/releases/latest`)로 최신 릴리즈 확인 → 같으면 "이미 최신 버전입니다" → 다르면 "새 버전이 있습니다. 현재: vX / 최신: vY. 지금 업데이트할까요?" 확인 후 다운로드+교체. **찾은 암호 기록(john.pot)과 세션 파일(.rec/.log)은 보존**하고, 실패 시 기존 폴더로 롤백(JtR.old). 설치 버전은 `%LOCALAPPDATA%\PassBk\John\version.txt`에 기록 (없는 기존 설치는 v1.9.1-ce로 간주).
+- **주의**: 현재 최신 릴리즈는 v1.9.1-ce(2025-02-01)로 이미 설치된 버전과 같음 — 업데이트 기능은 새 릴리즈가 나왔을 때 동작함. **테스트 완료**: 콘솔 하네스로 `CheckForUpdate` 검증 — 설치 버전 v1.9.1-ce / 최신 v1.9.1-ce / up-to-date YES, 에셋 URL 정상. 업데이트 중에는 시작 버튼 잠금 (john.exe 교체 중 탐색 시작 방지).
+- **빌드**: PassBk.exe 378,880 bytes, v1.1.0.0. Setup: `PassBkSetup.exe` 2,927,448 bytes + `PassBkSetup.zip` 2,683,312 bytes (프로젝트 폴더).
+
+## v1.1.1 — 설치 시 창 2번 + 프로세스 잔존 수정 + PassBk로 이름 변경 (2026-12-02)
+- **증상 (사용자 보고)**: 설치 시 프로그램 창이 2번 뜨고, 창을 닫았는데도 재설치 때 "프로세스가 있다"고 나옴.
+- **⭐ 원인 (확인됨)**: easyinstall은 설치 중 모든 프로그램에 `"<exe>" --register`를 실행함 (파일 연결 등록용, 최대 5초 대기). 그런데 PassBk(구 PassBreak)의 wWinMain은 `--register`를 몰라서 인자를 압축 파일 경로로 착각하고 암호 해제 창을 띄움. 그래서 설치 중 --register 인스턴스 창 1개 + 설치 완료 후 "지금 실행" 인스턴스 창 1개 = 2개가 뜸. 두 창이 같은 위치(DS_CENTER)에 겹쳐서 하나만 닫고 다른 하나가 남아 있으면 재설치 때 실행 중 프로세스 감지에 걸림.
+- **수정**: (1) wWinMain에서 `--register`면 창을 띄우지 않고 즉시 종료 (PassBk는 등록할 파일 연결/셸 확장이 없음). `--`로 시작하는 인자는 파일 경로로 취급하지 않음. (2) 중복 실행 방지 뮤텍스 추가 (`PassBk_SingleInstance_2026`) — 이미 떠 있으면 기존 창을 앞으로 가져오고 새 인스턴스는 종료.
+- **이름 변경**: PassBreak → PassBk (위 "프로젝트" 항목 참조). 데이터 폴더 자동 마이그레이션 포함.
+- **마이그레이션 로직 수정 (같은 날)**: 첫 버전은 "새 폴더가 없을 때만 옛 폴더를 옮김" 조건이라, 새 폴더가 이미 비어 있게 만들어진 경우 마이그레이션이 안 됨 (migtest로 확인: version '' / john.exe NO). 조건을 "새 위치에 john.exe가 없고 옛 위치에 있으면"으로 바꾸고, 비어 있는 새 John/Wordlists는 지운 뒤 옮김. migtest 재검증: version 'v1.9.1-ce' / john.exe YES, 옛 폴더 소멸 확인.
+- **빌드**: PassBk.exe 382,464 bytes, v1.1.1.0. Setup: `PassBkSetup.exe` 2,913,722 bytes + `PassBkSetup.zip` 2,670,790 bytes (프로젝트 폴더).
+- **참고**: 기존에 설치된 구 PassBreak(C:\Program Files\PassBreak)는 새 설치와 폴더가 달라서 그대로 남음 — Windows 설정에서 제거해야 함.
+- JtR 1.9.1-ce + Cyclone/RockYou 사전 온디맨드 다운로드.
+
+## 실수 기록
+- (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
+- (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
+- (2026-12-02) .cpp를 두 번에 나눠 append하다 네임스페이스 닫는 `}`가 중복돼 brace 불일치 — append할 때는 앞부분 끝의 네임스페이스 닫힘 여부를 확인할 것.
+- (2026-12-02) SevenZipHelper.cpp에서 `std::vector`를 쓰면서 `<vector>` include를 빼먹어 C2039 빌드 오류 — std::vector 쓰면 `<vector>` 포함할 것.
+- (2026-12-02) SevenZipHelper는 7za.exe를 exe 옆에서 찾는데, 콘솔 테스트 하네스가 D:\tmp\에 있으면 못 찾아서 JtR 설치 실패 — 테스트할 땐 7za.exe를 하네스 옆에 복사할 것.
+- (2026-12-02) SSH로 띄운 GUI 프로세스는 세션 0(Services)에 가면 창이 안 보이고 죽을 수 있음 — Console 세션 프로세스는 살아남음. GUI 동작 확인은 SSH tasklist/MainWindowTitle로 안 되고 사용자가 직접 화면에서 확인할 것.
+- (2026-12-02) **GitHub API는 compact JSON을 반환한다** (`"tag_name":"v1.9.1-ce"` — 콜론 뒤 공백 없음). VM에서 `python json.load`로 본 예쁘게 출력된 JSON을 보고 `"tag_name": "` (공백 포함)으로 파싱했다가 CheckForUpdate가 실패함. JSON 파싱은 콜론 뒤 공백을 건너뛰고 따옴표를 찾을 것.
+- (2026-12-02) JohnCracker.cpp에 이미 `TrimStr`이 있었는데 같은 익명 네임스페이스에 또 추가해서 C2084 중복 정의 — **새 헬퍼를 넣기 전에 같은 이름이 파일에 이미 있는지 grep으로 확인할 것**. (원본 TrimStr은 파일 뒤쪽에 있었고, 앞쪽에서 쓰는 코드는 앞쪽 정의를 써야 함 — 결국 원본을 앞쪽으로 옮기고 뒤쪽 것을 삭제하는 것으로 해결.)

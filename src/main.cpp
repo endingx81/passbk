@@ -1,0 +1,121 @@
+#include <windows.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <string>
+#include "CrackPasswordDlg.h"
+#include "SevenZipHelper.h"
+
+#pragma comment(lib, "comctl32.lib")
+
+using namespace PassBk;
+
+namespace
+{
+    std::wstring ArchiveStem(const std::wstring& archivePath)
+    {
+        size_t slash = archivePath.find_last_of(L"\\/");
+        std::wstring name = (slash == std::wstring::npos)
+            ? archivePath : archivePath.substr(slash + 1);
+        size_t dot = name.find_last_of(L'.');
+        if (dot != std::wstring::npos) name = name.substr(0, dot);
+        return name;
+    }
+
+    std::wstring ArchiveDir(const std::wstring& archivePath)
+    {
+        size_t slash = archivePath.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return L".";
+        return archivePath.substr(0, slash);
+    }
+}
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int nCmdShow)
+{
+    InitCommonControls();
+
+    // 설치 프로그램(easyinstall)이 설치 중 "--register"를 실행한다.
+    // PassBk는 등록할 파일 연결/셸 확장이 없으므로 조용히 종료한다.
+    // (이것을 처리하지 않으면 설치 중에 암호 해제 창이 뜨고,
+    //  설치 완료 후 실행되는 인스턴스와 합쳐져 창이 2개가 된다.)
+    if (pCmdLine && *pCmdLine)
+    {
+        std::wstring args = pCmdLine;
+        size_t a = args.find_first_not_of(L" \t\"");
+        if (a != std::wstring::npos) args = args.substr(a);
+        if (args.rfind(L"--register", 0) == 0)
+            return 0;
+    }
+
+    // 중복 실행 방지: 이미 떠 있으면 기존 창을 앞으로 가져온다.
+    HANDLE hMutex = CreateMutexW(NULL, FALSE, L"PassBk_SingleInstance_2026");
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        HWND hExisting = FindWindowW(NULL, L"PassBk - 암호 해제");
+        if (hExisting)
+        {
+            ShowWindow(hExisting, SW_RESTORE);
+            SetForegroundWindow(hExisting);
+        }
+        if (hMutex) CloseHandle(hMutex);
+        return 0;
+    }
+
+    CrackPasswordDlg* pDlg = nullptr;
+    auto onFound = [&](const std::string& password)
+    {
+        if (!pDlg) return;
+        std::wstring archive = pDlg->GetArchivePath();
+        if (archive.empty()) return;
+        std::wstring destDir = ArchiveDir(archive) + L"\\" +
+            ArchiveStem(archive) + L"_unpacked";
+        CreateDirectoryW(destDir.c_str(), NULL);
+        std::wstring err;
+        if (SevenZipHelper::ExtractWithPassword(archive, destDir, password, &err))
+        {
+            std::wstring msg = L"압축을 풀었습니다:\n" + destDir +
+                L"\n\n폴더를 열까요?";
+            if (MessageBoxW(NULL, msg.c_str(), L"PassBk",
+                MB_YESNO | MB_ICONINFORMATION) == IDYES)
+            {
+                ShellExecuteW(NULL, L"open", destDir.c_str(), NULL, NULL, SW_SHOW);
+            }
+        }
+        else
+        {
+            MessageBoxW(NULL, (L"압축 풀기 실패:\n" + err).c_str(),
+                L"PassBk", MB_OK | MB_ICONERROR);
+        }
+    };
+
+    // Optional command-line argument: archive path to open.
+    // Flags (e.g. --register) are never treated as a file path.
+    std::wstring initialPath;
+    if (pCmdLine && *pCmdLine)
+    {
+        std::wstring arg = pCmdLine;
+        size_t a = arg.find_first_not_of(L" \t\"");
+        if (a != std::wstring::npos) arg = arg.substr(a);
+        if (!arg.empty() && arg[0] != L'-')
+        {
+            initialPath = arg;
+            if (initialPath.size() >= 2 && initialPath.front() == L'"' && initialPath.back() == L'"')
+                initialPath = initialPath.substr(1, initialPath.size() - 2);
+        }
+    }
+
+    CrackPasswordDlg dlg(NULL, initialPath, onFound);
+    pDlg = &dlg;
+    dlg.Show();
+    if (!dlg.GetHwnd()) return 1;
+
+    MSG msg = {};
+    while (GetMessageW(&msg, NULL, 0, 0) > 0)
+    {
+        HWND hDlg = dlg.GetHwnd();
+        if (hDlg && IsDialogMessageW(hDlg, &msg)) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+        if (dlg.GetHwnd() == NULL) break;
+    }
+    return 0;
+}

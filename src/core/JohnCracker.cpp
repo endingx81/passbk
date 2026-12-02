@@ -1,0 +1,884 @@
+#include "JohnCracker.h"
+
+#include <shlobj.h>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include "HttpDownload.h"
+#include "SevenZipHelper.h"
+
+namespace PassBk
+{
+    const wchar_t* JohnCracker::kJtrUrl =
+        L"https://github.com/openwall/john-packages/releases/download/v1.9.1-ce/winX64_1_JtR.7z";
+    const wchar_t* JohnCracker::kPerlUrl =
+        L"https://strawberryperl.com/download/5.16.3.1/strawberry-perl-5.16.3.1-64bit-portable.zip";
+
+    namespace
+    {
+        bool FileExists(const std::wstring& path)
+        {
+            DWORD attr = GetFileAttributesW(path.c_str());
+            return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+        }
+
+        bool EnsureDir(const std::wstring& dir)
+        {
+            if (GetFileAttributesW(dir.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+            size_t pos = dir.find(L'\\', 3);
+            while (pos != std::wstring::npos)
+            {
+                CreateDirectoryW(dir.substr(0, pos).c_str(), NULL);
+                pos = dir.find(L'\\', pos + 1);
+            }
+            return CreateDirectoryW(dir.c_str(), NULL) ||
+                GetFileAttributesW(dir.c_str()) != INVALID_FILE_ATTRIBUTES;
+        }
+
+        std::string WstrToUtf8(const std::wstring& s)
+        {
+            if (s.empty()) return {};
+            int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, NULL, 0, NULL, NULL);
+            std::string out((size_t)n - 1, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, out.data(), n, NULL, NULL);
+            return out;
+        }
+
+        std::wstring LowerExt(const std::wstring& path)
+        {
+            size_t dot = path.find_last_of(L'.');
+            if (dot == std::wstring::npos) return L"";
+            std::wstring ext = path.substr(dot);
+            for (auto& c : ext) c = towlower(c);
+            return ext;
+        }
+
+        std::wstring LastErrorString(DWORD err)
+        {
+            wchar_t buf[512] = {};
+            DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM |
+                FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err,
+                MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), buf,
+                (DWORD)(sizeof(buf) / sizeof(wchar_t)), NULL);
+            if (n == 0) return L"오류 " + std::to_wstring(err);
+            while (n > 0 && (buf[n - 1] == L'\r' || buf[n - 1] == L'\n' ||
+                buf[n - 1] == L' ')) buf[--n] = 0;
+            return buf;
+        }
+
+        bool WriteTextFile(const std::wstring& path, const std::string& text)
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            if (!f) return false;
+            f << text;
+            return f.good();
+        }
+
+        std::string ReadTextFile(const std::wstring& path)
+        {
+            std::ifstream f(path, std::ios::binary);
+            if (!f) return {};
+            std::ostringstream ss;
+            ss << f.rdbuf();
+            return ss.str();
+        }
+
+        std::string TrimStr(const std::string& s)
+        {
+            size_t a = s.find_first_not_of(" \t\r\n");
+            if (a == std::string::npos) return {};
+            size_t b = s.find_last_not_of(" \t\r\n");
+            return s.substr(a, b - a + 1);
+        }
+
+        bool DeleteDirectoryRecursive(const std::wstring& dir)
+        {
+            std::wstring pattern = dir + L"\\*";
+            WIN32_FIND_DATAW fd = {};
+            HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE)
+                return RemoveDirectoryW(dir.c_str()) != 0;
+            do
+            {
+                if (wcscmp(fd.cFileName, L".") == 0 ||
+                    wcscmp(fd.cFileName, L"..") == 0) continue;
+                std::wstring child = dir + L"\\" + fd.cFileName;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                    DeleteDirectoryRecursive(child);
+                else
+                {
+                    SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+                    DeleteFileW(child.c_str());
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+            return RemoveDirectoryW(dir.c_str()) != 0;
+        }
+    }
+
+    std::wstring JohnCracker::GetJohnDir()
+    {
+        wchar_t appData[MAX_PATH] = {};
+        SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, appData);
+        std::wstring base = appData;
+        base += L"\\PassBk";
+        // 이름 변경(PassBreak -> PassBk, v1.1.1) 1회 마이그레이션:
+        // 새 위치에 JtR이 없고 옛 위치에 있으면 John/Wordlists를 옮긴다.
+        // (새 폴더가 이미 비어 있게 만들어진 경우에도 동작해야 한다.)
+        std::wstring oldBase = std::wstring(appData) + L"\\PassBreak";
+        if (!FileExists(base + L"\\John\\JtR\\run\\john.exe") &&
+            FileExists(oldBase + L"\\John\\JtR\\run\\john.exe"))
+        {
+            DeleteDirectoryRecursive(base + L"\\John");
+            DeleteDirectoryRecursive(base + L"\\Wordlists");
+            MoveFileW((oldBase + L"\\John").c_str(), (base + L"\\John").c_str());
+            MoveFileW((oldBase + L"\\Wordlists").c_str(),
+                (base + L"\\Wordlists").c_str());
+            RemoveDirectoryW(oldBase.c_str());
+        }
+        std::wstring dir = base + L"\\John";
+        EnsureDir(dir);
+        return dir;
+    }
+
+    std::wstring JohnCracker::GetJohnRunDir()
+    {
+        return GetJohnDir() + L"\\JtR\\run";
+    }
+
+    std::wstring JohnCracker::GetJohnExe()
+    {
+        return GetJohnRunDir() + L"\\john.exe";
+    }
+
+    std::wstring JohnCracker::GetPerlDir()
+    {
+        return GetJohnDir() + L"\\perl";
+    }
+
+    bool JohnCracker::IsJohnInstalled()
+    {
+        return FileExists(GetJohnExe());
+    }
+
+    bool JohnCracker::EnsureJohnInstalled(const ProgressCallback& onProgress,
+        std::wstring& outError, const std::atomic<bool>* cancel)
+    {
+        if (IsJohnInstalled()) return true;
+        std::wstring dir = GetJohnDir();
+        std::wstring tmpArc = dir + L"\\winX64_1_JtR.7z";
+        if (!HttpDownload::Download(kJtrUrl, tmpArc, onProgress, outError, cancel))
+            return false;
+        std::wstring err;
+        bool ok = SevenZipHelper::ExtractAll(tmpArc, dir, &err);
+        DeleteFileW(tmpArc.c_str());
+        if (!ok)
+        {
+            outError = L"John the Ripper 압축 해제에 실패했습니다: " + err;
+            return false;
+        }
+        if (!IsJohnInstalled())
+        {
+            outError = L"John the Ripper를 찾을 수 없습니다 (john.exe).";
+            return false;
+        }
+        WriteTextFile(GetJohnDir() + L"\\version.txt", "v1.9.1-ce");
+        return true;
+    }
+
+    bool JohnCracker::EnsurePerlInstalled(const ProgressCallback& onProgress,
+        std::wstring& outError, const std::atomic<bool>* cancel)
+    {
+        std::wstring shell = GetPerlDir() + L"\\portableshell.bat";
+        if (FileExists(shell)) return true;
+        std::wstring dir = GetJohnDir();
+        std::wstring tmpZip = dir + L"\\perlportable.zip";
+        if (!HttpDownload::Download(kPerlUrl, tmpZip, onProgress, outError, cancel))
+            return false;
+        std::wstring err;
+        bool ok = SevenZipHelper::ExtractAll(tmpZip, GetPerlDir(), &err);
+        DeleteFileW(tmpZip.c_str());
+        if (!ok)
+        {
+            outError = L"Perl 압축 해제에 실패했습니다: " + err;
+            return false;
+        }
+        if (!FileExists(shell))
+        {
+            outError = L"Perl을 찾을 수 없습니다 (portableshell.bat).";
+            return false;
+        }
+        return true;
+    }
+
+    std::string JohnCracker::GetInstalledVersion()
+    {
+        if (!IsJohnInstalled()) return {};
+        std::wstring vf = GetJohnDir() + L"\\version.txt";
+        std::string v = TrimStr(ReadTextFile(vf));
+        if (v.empty())
+        {
+            // version.txt가 없던 시절에 설치된 것은 v1.9.1-ce
+            // (PassBk가 받아온 유일한 릴리즈).
+            v = "v1.9.1-ce";
+            WriteTextFile(vf, v);
+        }
+        return v;
+    }
+
+    bool JohnCracker::CheckForUpdate(std::string& outLatestTag,
+        std::wstring& outDownloadUrl, std::wstring& outError)
+    {
+        outLatestTag.clear();
+        outDownloadUrl.clear();
+        std::string body;
+        std::wstring err;
+        if (!HttpDownload::DownloadToString(
+            L"https://api.github.com/repos/openwall/john-packages/releases/latest",
+            body, err))
+        {
+            outError = L"최신 버전 확인에 실패했습니다: " + err;
+            return false;
+        }
+        // GitHub API는 공백 없는 compact JSON을 반환한다
+        // ("tag_name":"v1.9.1-ce") — 콜론 뒤 공백을 가정하면 안 된다.
+        auto readJsonString = [&](size_t keyPos, std::string& out) -> bool
+        {
+            size_t c = body.find(':', keyPos);
+            if (c == std::string::npos) return false;
+            ++c;
+            while (c < body.size() && (body[c] == ' ' || body[c] == '\t')) ++c;
+            if (c >= body.size() || body[c] != '"') return false;
+            ++c;
+            size_t e = body.find('"', c);
+            if (e == std::string::npos) return false;
+            out = body.substr(c, e - c);
+            return true;
+        };
+        size_t tp = body.find("\"tag_name\"");
+        if (tp == std::string::npos || !readJsonString(tp, outLatestTag))
+        {
+            outError = L"최신 버전 정보를 읽을 수 없습니다.";
+            return false;
+        }
+        // winX64_1_JtR.7z 에셋을 찾고 그 browser_download_url을 읽는다.
+        const std::string assetName = "\"winX64_1_JtR.7z\"";
+        size_t ap = body.find(assetName);
+        if (ap == std::string::npos)
+        {
+            outError = L"Windows용 설치 파일을 찾을 수 없습니다.";
+            return false;
+        }
+        size_t up = body.find("\"browser_download_url\"", ap);
+        std::string urlUtf8;
+        if (up == std::string::npos || !readJsonString(up, urlUtf8))
+        {
+            outError = L"Windows용 설치 파일 주소를 찾을 수 없습니다.";
+            return false;
+        }
+        int n = MultiByteToWideChar(CP_UTF8, 0, urlUtf8.c_str(), -1, NULL, 0);
+        if (n <= 0)
+        {
+            outError = L"Windows용 설치 파일 주소를 읽을 수 없습니다.";
+            return false;
+        }
+        outDownloadUrl.resize((size_t)n - 1);
+        MultiByteToWideChar(CP_UTF8, 0, urlUtf8.c_str(), -1, outDownloadUrl.data(), n);
+        return true;
+    }
+
+    bool JohnCracker::UpdateJohn(const std::string& tag,
+        const std::wstring& downloadUrl, const ProgressCallback& onProgress,
+        std::wstring& outError, const std::atomic<bool>* cancel)
+    {
+        std::wstring dir = GetJohnDir();
+        std::wstring tmpArc = dir + L"\\update.7z";
+        std::wstring tmpDir = dir + L"\\update_tmp";
+        std::wstring jtrDir = dir + L"\\JtR";
+        std::wstring oldDir = dir + L"\\JtR.old";
+
+        if (!HttpDownload::Download(downloadUrl, tmpArc, onProgress, outError, cancel))
+            return false;
+
+        DeleteDirectoryRecursive(tmpDir);
+        std::wstring err;
+        bool ok = SevenZipHelper::ExtractAll(tmpArc, tmpDir, &err);
+        DeleteFileW(tmpArc.c_str());
+        if (!ok)
+        {
+            outError = L"업데이트 압축 해제에 실패했습니다: " + err;
+            DeleteDirectoryRecursive(tmpDir);
+            return false;
+        }
+        std::wstring newJtr = tmpDir + L"\\JtR";
+        if (!FileExists(newJtr + L"\\run\\john.exe"))
+        {
+            outError = L"업데이트 파일에 john.exe가 없습니다.";
+            DeleteDirectoryRecursive(tmpDir);
+            return false;
+        }
+
+        // 찾은 암호 기록(john.pot) + 세션 파일(.rec/.log)은 보존한다.
+        std::wstring runDir = jtrDir + L"\\run";
+        std::vector<std::wstring> keep = { L"john.pot" };
+        {
+            std::wstring pat = runDir + L"\\*";
+            WIN32_FIND_DATAW fd = {};
+            HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                do
+                {
+                    std::wstring name = fd.cFileName;
+                    if (name.size() > 4)
+                    {
+                        std::wstring ext = name.substr(name.size() - 4);
+                        for (auto& c : ext) c = towlower(c);
+                        if (ext == L".rec" || ext == L".log") keep.push_back(name);
+                    }
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+        }
+
+        // 교체: JtR -> JtR.old, 새 JtR -> JtR.
+        DeleteDirectoryRecursive(oldDir);
+        if (GetFileAttributesW(jtrDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            if (!MoveFileW(jtrDir.c_str(), oldDir.c_str()))
+            {
+                outError = L"기존 John the Ripper를 이동할 수 없습니다 "
+                    L"(실행 중인지 확인하세요): " + LastErrorString(GetLastError());
+                DeleteDirectoryRecursive(tmpDir);
+                return false;
+            }
+        }
+        if (!MoveFileW(newJtr.c_str(), jtrDir.c_str()))
+        {
+            outError = L"새 John the Ripper를 설치할 수 없습니다: " +
+                LastErrorString(GetLastError());
+            MoveFileW(oldDir.c_str(), jtrDir.c_str());  // 롤백
+            DeleteDirectoryRecursive(tmpDir);
+            return false;
+        }
+        std::wstring newRun = jtrDir + L"\\run";
+        for (const auto& name : keep)
+            CopyFileW((oldDir + L"\\run\\" + name).c_str(),
+                (newRun + L"\\" + name).c_str(), FALSE);
+        DeleteDirectoryRecursive(oldDir);
+        DeleteDirectoryRecursive(tmpDir);
+        WriteTextFile(dir + L"\\version.txt", tag);
+        return true;
+    }
+
+    bool JohnCracker::RunCapture(const std::wstring& cmd, std::string& outStdout,
+        DWORD& outExitCode, const std::atomic<bool>* cancel)
+    {
+        outStdout.clear();
+        outExitCode = 0;
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+        HANDLE hRead = NULL, hWrite = NULL;
+        if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return false;
+        SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+        STARTUPINFOW si = { sizeof(si) };
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        si.hStdOutput = hWrite;
+        si.hStdError = hWrite;
+        PROCESS_INFORMATION pi = { 0 };
+        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back(L'\0');
+        BOOL ok = CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, TRUE,
+            CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+        CloseHandle(hWrite);
+        if (!ok) { CloseHandle(hRead); return false; }
+
+        char buf[4096];
+        DWORD read = 0;
+        while (true)
+        {
+            if (cancel && cancel->load()) { TerminateProcess(pi.hProcess, 1); break; }
+            DWORD avail = 0;
+            while (PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) && avail > 0)
+            {
+                if (ReadFile(hRead, buf, sizeof(buf) - 1, &read, NULL) && read > 0)
+                    outStdout.append(buf, read);
+                else break;
+            }
+            if (WaitForSingleObject(pi.hProcess, 30) == WAIT_OBJECT_0)
+            {
+                while (PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) && avail > 0)
+                {
+                    if (ReadFile(hRead, buf, sizeof(buf) - 1, &read, NULL) && read > 0)
+                        outStdout.append(buf, read);
+                    else break;
+                }
+                break;
+            }
+        }
+        GetExitCodeProcess(pi.hProcess, &outExitCode);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        CloseHandle(hRead);
+        return true;
+    }
+
+    bool JohnCracker::ExtractHash(const std::wstring& archivePath,
+        const std::wstring& hashFile, std::wstring& outError,
+        const ProgressCallback& onProgress, const std::atomic<bool>* cancel)
+    {
+        if (!IsJohnInstalled())
+        {
+            if (!EnsureJohnInstalled(onProgress, outError, cancel)) return false;
+        }
+        std::wstring runDir = GetJohnRunDir();
+        std::wstring ext = LowerExt(archivePath);
+        std::wstring cmd;
+        if (ext == L".zip")
+            cmd = L"\"" + runDir + L"\\zip2john.exe\" \"" + archivePath + L"\"";
+        else if (ext == L".rar")
+            cmd = L"\"" + runDir + L"\\rar2john.exe\" \"" + archivePath + L"\"";
+        else if (ext == L".7z" || ext == L".pdf")
+        {
+            if (!EnsurePerlInstalled(onProgress, outError, cancel)) return false;
+            std::wstring tool = (ext == L".7z") ? L"7z2john.pl" : L"pdf2john.pl";
+            cmd = L"\"" + GetPerlDir() + L"\\portableshell.bat\" \"" +
+                runDir + L"\\" + tool + L"\" \"" + archivePath + L"\"";
+        }
+        else
+        {
+            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF만 가능).";
+            return false;
+        }
+
+        std::string output;
+        DWORD code = 0;
+        if (!RunCapture(cmd, output, code, cancel))
+        {
+            outError = L"해시 추출 도구를 실행할 수 없습니다.";
+            return false;
+        }
+        if (output.empty())
+        {
+            outError = L"해시를 추출할 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
+            return false;
+        }
+        std::ofstream f(hashFile, std::ios::binary | std::ios::trunc);
+        if (!f.is_open())
+        {
+            outError = L"해시 파일을 만들 수 없습니다: " + hashFile;
+            return false;
+        }
+        f.write(output.data(), (std::streamsize)output.size());
+        f.close();
+        return true;
+    }
+
+    // ---- crack session ----
+
+    namespace
+    {
+        // Built-in incremental charset names in john.conf.
+        const char* IncrementalForCharset(const std::string& charset)
+        {
+            bool d = charset.find_first_of("0123456789") != std::string::npos;
+            bool l = charset.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos;
+            bool u = charset.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos;
+            bool s = charset.size() > 0 &&
+                charset.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos;
+            if (d && !l && !u && !s) return "Digits";
+            if (l && !d && !u && !s) return "Lower";
+            if (l && d && !u && !s) return "LowerNum";
+            if (u && d && !l && !s) return "UpperNum";
+            if (u && !d && !l && !s) return "Upper";
+            if (l && u && !d && !s) return "Alpha";
+            return "ASCII";
+        }
+
+        int CharsetSizeForMode(const char* incremental)
+        {
+            if (!strcmp(incremental, "Digits")) return 10;
+            if (!strcmp(incremental, "Lower")) return 26;
+            if (!strcmp(incremental, "LowerNum")) return 36;
+            if (!strcmp(incremental, "UpperNum")) return 36;
+            if (!strcmp(incremental, "Upper")) return 26;
+            if (!strcmp(incremental, "Alpha")) return 52;
+            return 95; // ASCII
+        }
+
+        // Parse a john status line. Accepts both the live line
+        // ("123g 0:00:01:23 45.67% ... 1234c/s ... abc123") and
+        // --status output ("guesses: 123 ... c/s: 1234 trying: abc").
+        bool ParseStatusLine(const std::string& line, uint64_t& guesses,
+            double& cps, std::string& trying)
+        {
+            bool got = false;
+            // guesses: N
+            size_t p = line.find("guesses:");
+            if (p != std::string::npos)
+            {
+                guesses = strtoull(line.c_str() + p + 8, NULL, 10);
+                got = true;
+            }
+            else
+            {
+                // "<N>g " at line start
+                char* end = NULL;
+                unsigned long long v = strtoull(line.c_str(), &end, 10);
+                if (end && end != line.c_str() && *end == 'g')
+                {
+                    guesses = v;
+                    got = true;
+                }
+            }
+            // c/s: N  or  Nc/s
+            p = line.find("c/s:");
+            if (p != std::string::npos)
+            {
+                cps = strtod(line.c_str() + p + 4, NULL);
+            }
+            else
+            {
+                p = line.find("c/s");
+                if (p != std::string::npos && p > 0)
+                {
+                    size_t s = p;
+                    while (s > 0 && (isdigit((unsigned char)line[s - 1]) || line[s - 1] == '.'))
+                        --s;
+                    if (s < p) cps = strtod(line.c_str() + s, NULL);
+                }
+            }
+            // trying: xxx
+            p = line.find("trying:");
+            if (p != std::string::npos)
+            {
+                size_t s = p + 7;
+                while (s < line.size() && line[s] == ' ') ++s;
+                size_t e = line.find_first_of(" \r\n", s);
+                trying = line.substr(s, e == std::string::npos ? e : e - s);
+            }
+            return got;
+        }
+
+    }
+
+    JohnCracker::JohnCracker() {}
+    JohnCracker::~JohnCracker()
+    {
+        Stop();
+        if (m_worker.joinable()) m_worker.join();
+    }
+
+    bool JohnCracker::Start(const std::wstring& hashFile, Mode mode,
+        const std::wstring& wordlistPath, const std::string& charset,
+        int minLen, int maxLen, const StatusCallback& onStatus)
+    {
+        if (IsRunning()) return false;
+        Stop();
+        if (m_worker.joinable()) m_worker.join();
+
+        m_hashFile = hashFile;
+        m_mode = mode;
+        m_wordlistPath = wordlistPath;
+        m_charset = charset;
+        m_minLen = minLen;
+        m_maxLen = maxLen;
+        m_onStatus = onStatus;
+        m_stop = false;
+        {
+            std::lock_guard<std::mutex> lk(m_statusMutex);
+            m_status = CrackStatus{};
+            m_status.running = true;
+            m_status.levelText = (mode == Mode::Wordlist)
+                ? "사전 탐색 중"
+                : "무차별 대입 " + std::to_string(minLen) + "자리부터";
+        }
+        m_sessionDir = GetJohnRunDir();
+        m_worker = std::thread(&JohnCracker::WorkerMain, this);
+        return true;
+    }
+
+    void JohnCracker::Stop()
+    {
+        m_stop = true;
+        if (m_johnProcess)
+        {
+            TerminateProcess(m_johnProcess, 1);
+            CloseHandle(m_johnProcess);
+            m_johnProcess = NULL;
+        }
+    }
+
+    bool JohnCracker::Resume(const StatusCallback& onStatus)
+    {
+        if (IsRunning()) return false;
+        // Resume re-runs the worker with the same parameters; john restores
+        // the session from ezcrack.rec.
+        m_onStatus = onStatus;
+        m_stop = false;
+        {
+            std::lock_guard<std::mutex> lk(m_statusMutex);
+            m_status.running = true;
+            m_status.finished = false;
+        }
+        m_worker = std::thread(&JohnCracker::WorkerMain, this);
+        return true;
+    }
+
+    JohnCracker::CrackStatus JohnCracker::GetStatus()
+    {
+        std::lock_guard<std::mutex> lk(m_statusMutex);
+        return m_status;
+    }
+
+    std::string JohnCracker::GetLevelText()
+    {
+        return GetStatus().levelText;
+    }
+
+    std::string JohnCracker::BuildLevelText(uint64_t guesses)
+    {
+        if (m_mode == Mode::Wordlist)
+        {
+            size_t slash = m_wordlistPath.find_last_of(L"\\/");
+            std::wstring name = (slash == std::wstring::npos)
+                ? m_wordlistPath : m_wordlistPath.substr(slash + 1);
+            return "사전: " + WstrToUtf8(name) + " (규칙 적용)";
+        }
+        const char* inc = IncrementalForCharset(m_charset);
+        int c = CharsetSizeForMode(inc);
+        // Current length: smallest L with sum_{i=1..L} c^i >= guesses.
+        uint64_t cum = 0, pow = 1;
+        int len = m_minLen;
+        for (int l = 1; l <= m_maxLen; ++l)
+        {
+            if (pow > UINT64_MAX / (uint64_t)c) break;
+            pow *= (uint64_t)c;
+            if (cum > UINT64_MAX - pow) { cum = UINT64_MAX; break; }
+            cum += pow;
+            if (guesses <= cum) { len = l; break; }
+            len = l;
+        }
+        if (len < m_minLen) len = m_minLen;
+        std::string charsetDesc;
+        bool d = m_charset.find_first_of("0123456789") != std::string::npos;
+        bool l = m_charset.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos;
+        bool u = m_charset.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos;
+        bool s = m_charset.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos;
+        if (d) charsetDesc += "숫자";
+        if (l) charsetDesc += (charsetDesc.empty() ? "" : "+") + std::string("소문자");
+        if (u) charsetDesc += (charsetDesc.empty() ? "" : "+") + std::string("대문자");
+        if (s) charsetDesc += (charsetDesc.empty() ? "" : "+") + std::string("기호");
+        return "무차별 대입 " + std::to_string(len) + "자리 (" + charsetDesc + ")";
+    }
+
+    void JohnCracker::WorkerMain()
+    {
+        std::wstring johnExe = GetJohnExe();
+        std::wstring session = L"ezcrack";
+        std::wstring cmd;
+        if (m_mode == Mode::Wordlist)
+        {
+            cmd = L"\"" + johnExe + L"\" --session=" + session +
+                L" --wordlist=\"" + m_wordlistPath + L"\" --rules \"" + m_hashFile + L"\"";
+        }
+        else
+        {
+            const char* inc = IncrementalForCharset(m_charset);
+            std::wstring incW(inc, inc + strlen(inc));
+            cmd = L"\"" + johnExe + L"\" --session=" + session +
+                L" --incremental=" + incW +
+                L" --min-length=" + std::to_wstring(m_minLen) +
+                L" --max-length=" + std::to_wstring(m_maxLen) +
+                L" \"" + m_hashFile + L"\"";
+        }
+
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+        HANDLE hRead = NULL, hWrite = NULL;
+        if (!CreatePipe(&hRead, &hWrite, &sa, 0))
+        {
+            std::lock_guard<std::mutex> lk(m_statusMutex);
+            m_status.running = false;
+            m_status.finished = true;
+            m_status.error = L"파이프를 만들 수 없습니다.";
+            if (m_onStatus) m_onStatus();
+            return;
+        }
+        SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+        STARTUPINFOW si = { sizeof(si) };
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        si.hStdOutput = hWrite;
+        si.hStdError = hWrite;
+        PROCESS_INFORMATION pi = { 0 };
+        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back(L'\0');
+        // Run with run dir as CWD so john finds john.conf / .chr files.
+        std::wstring runDir = GetJohnRunDir();
+        BOOL ok = CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, TRUE,
+            CREATE_NO_WINDOW, NULL, runDir.c_str(), &si, &pi);
+        CloseHandle(hWrite);
+        if (!ok)
+        {
+            CloseHandle(hRead);
+            std::lock_guard<std::mutex> lk(m_statusMutex);
+            m_status.running = false;
+            m_status.finished = true;
+            m_status.error = L"John the Ripper를 실행할 수 없습니다.";
+            if (m_onStatus) m_onStatus();
+            return;
+        }
+        m_johnProcess = pi.hProcess;
+
+        auto startTime = std::chrono::steady_clock::now();
+        std::string lineBuf;
+        char buf[4096];
+        DWORD read = 0;
+        while (true)
+        {
+            if (m_stop.load())
+            {
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            }
+            DWORD avail = 0;
+            while (PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) && avail > 0)
+            {
+                if (ReadFile(hRead, buf, sizeof(buf) - 1, &read, NULL) && read > 0)
+                {
+                    for (DWORD i = 0; i < read; ++i)
+                    {
+                        char ch = buf[i];
+                        if (ch == '\n' || ch == '\r')
+                        {
+                            if (!lineBuf.empty())
+                            {
+                                uint64_t g = 0;
+                                double cps = 0;
+                                std::string trying;
+                                if (ParseStatusLine(lineBuf, g, cps, trying))
+                                {
+                                    std::lock_guard<std::mutex> lk(m_statusMutex);
+                                    if (g > 0) m_status.guesses = g;
+                                    if (cps > 0) m_status.speedCps = cps;
+                                    if (!trying.empty()) m_status.currentTry = trying;
+                                    m_status.elapsedSec = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(
+                                        std::chrono::steady_clock::now() - startTime).count();
+                                    m_status.levelText = BuildLevelText(m_status.guesses);
+                                    if (m_onStatus) m_onStatus();
+                                }
+                                lineBuf.clear();
+                            }
+                        }
+                        else lineBuf.push_back(ch);
+                    }
+                }
+                else break;
+            }
+            if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) break;
+        }
+
+        // Drain remaining output.
+        DWORD avail = 0;
+        while (PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) && avail > 0)
+        {
+            if (ReadFile(hRead, buf, sizeof(buf) - 1, &read, NULL) && read > 0)
+            {
+                for (DWORD i = 0; i < read; ++i)
+                {
+                    char ch = buf[i];
+                    if (ch == '\n' || ch == '\r')
+                    {
+                        if (!lineBuf.empty())
+                        {
+                            uint64_t g = 0;
+                            double cps = 0;
+                            std::string trying;
+                            if (ParseStatusLine(lineBuf, g, cps, trying))
+                            {
+                                std::lock_guard<std::mutex> lk(m_statusMutex);
+                                if (g > 0) m_status.guesses = g;
+                                if (cps > 0) m_status.speedCps = cps;
+                                if (!trying.empty()) m_status.currentTry = trying;
+                                m_status.levelText = BuildLevelText(m_status.guesses);
+                            }
+                            lineBuf.clear();
+                        }
+                    }
+                    else lineBuf.push_back(ch);
+                }
+            }
+            else break;
+        }
+
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(hRead);
+        if (m_johnProcess == pi.hProcess) m_johnProcess = NULL;
+
+        bool stopped = m_stop.load();
+        RefreshFoundPassword();
+        {
+            std::lock_guard<std::mutex> lk(m_statusMutex);
+            m_status.running = false;
+            m_status.finished = true;
+            m_status.elapsedSec = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - startTime).count();
+            if (!stopped && !m_status.found && exitCode != 0)
+                m_status.error = L"John the Ripper가 비정상 종료되었습니다.";
+            if (m_onStatus) m_onStatus();
+        }
+    }
+
+    void JohnCracker::RefreshFoundPassword()
+    {
+        std::wstring cmd = L"\"" + GetJohnExe() + L"\" --show \"" + m_hashFile + L"\"";
+        std::string output;
+        DWORD code = 0;
+        if (!RunCapture(cmd, output, code)) return;
+        std::istringstream ss(output);
+        std::string line;
+        while (std::getline(ss, line))
+        {
+            std::string t = TrimStr(line);
+            if (t.empty()) continue;
+            // --show line: <name>:<password>:<uid>:<gid>:<gecos>:<home>:<shell>
+            size_t first = t.find(':');
+            if (first == std::string::npos) continue;
+            size_t second = t.find(':', first + 1);
+            if (second == std::string::npos) continue;
+            std::string pw = t.substr(first + 1, second - first - 1);
+            if (pw.empty()) continue;
+            // Skip header-ish lines (john prints "0 password hashes cracked" etc.)
+            if (t.rfind("Session", 0) == 0) continue;
+            std::lock_guard<std::mutex> lk(m_statusMutex);
+            m_status.found = true;
+            m_status.foundPassword = pw;
+            return;
+        }
+    }
+
+    uint64_t JohnCracker::GetTotalGuesses()
+    {
+        if (m_mode != Mode::BruteForce) return 0;
+        const char* inc = IncrementalForCharset(m_charset);
+        int c = CharsetSizeForMode(inc);
+        uint64_t cum = 0, pow = 1;
+        for (int l = 1; l <= m_maxLen; ++l)
+        {
+            if (pow > UINT64_MAX / (uint64_t)c) return UINT64_MAX;
+            pow *= (uint64_t)c;
+            if (cum > UINT64_MAX - pow) return UINT64_MAX;
+            cum += pow;
+        }
+        return cum;
+    }
+}

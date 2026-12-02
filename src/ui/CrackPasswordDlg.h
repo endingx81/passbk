@@ -1,0 +1,86 @@
+#pragma once
+
+#include <windows.h>
+#include <string>
+#include <functional>
+#include <atomic>
+#include <thread>
+#include "JohnCracker.h"
+
+namespace PassBk
+{
+    // Modeless password-cracking window (John the Ripper driver).
+    // Opened from the Tools menu while an archive is open.
+    // Shows the current attack level (wordlist name / brute-force length
+    // + charset), attempts, speed, elapsed time and ETA.
+    class CrackPasswordDlg
+    {
+    public:
+        using FoundCallback = std::function<void(const std::string& password)>;
+
+        CrackPasswordDlg(HWND hParent, const std::wstring& archivePath,
+            const FoundCallback& onFound);
+        ~CrackPasswordDlg();
+
+        void Show();
+        void Close();
+        bool IsOpen() const { return m_hDlg != NULL; }
+        void BringToFront();
+        HWND GetHwnd() const { return m_hDlg; }
+        const std::wstring& GetArchivePath() const { return m_archivePath; }
+
+    private:
+        static INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam);
+        void OnInit();
+        void OnCommand(WPARAM wParam);
+        void OnTimer();
+        void OnDownloadMessage(WPARAM wParam, LPARAM lParam);
+        void OnCrackUpdate();
+
+        void RefreshWordlistCombo();
+        void UpdateModeControls();
+        void UpdateStatusUI();
+        void SetStatusText(const std::wstring& text);
+        void StartDownload(int which); // 0 = Cyclone, 1 = RockYou, 2 = JtR update
+        void DownloadThreadMain(int which);
+        void SetupThreadMain();
+        void UpdateJtrVersionLabel();
+        void CheckForJtrUpdate();
+        void CheckThreadMain();
+        void OnCheckDone();
+        void StartJtrUpdate();
+        std::wstring BuildCharset();
+
+        HWND m_hParent = NULL;
+        HWND m_hDlg = NULL;
+        std::wstring m_archivePath;
+        FoundCallback m_onFound;
+
+        JohnCracker m_cracker;
+        std::wstring m_hashFile;
+        std::vector<std::wstring> m_wordlistPaths;
+        bool m_hashReady = false;
+        bool m_cracking = false;
+
+        std::thread m_downloadThread;
+        std::thread m_setupThread;
+        std::thread m_checkThread;
+        std::atomic<bool> m_downloadCancel{ false };
+        std::atomic<bool> m_downloading{ false };
+        int m_downloadWhich = 0;
+        // JtR update check results (set by the check thread).
+        std::string m_latestTag;
+        std::wstring m_updateUrl;
+        std::wstring m_checkError;
+        bool m_updateAvailable = false;
+        JohnCracker::Mode m_startMode = JohnCracker::Mode::Wordlist;
+        // Parameters captured on the UI thread before the setup thread starts.
+        std::wstring m_setupWordlist;
+        std::string m_setupCharset;
+        int m_setupMinLen = 1;
+        int m_setupMaxLen = 8;
+        uint64_t m_dlDownloaded = 0;
+        uint64_t m_dlTotal = 0;
+        std::wstring m_dlLabel;
+    };
+}

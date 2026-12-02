@@ -1,0 +1,117 @@
+#pragma once
+
+#include <windows.h>
+#include <string>
+#include <vector>
+#include <functional>
+#include <atomic>
+#include <thread>
+#include <mutex>
+
+namespace PassBk
+{
+    // John the Ripper (1.9.1-ce) driver, following ZipRipper's approach:
+    // JtR is downloaded once on first use (GitHub openwall/john-packages),
+    // never bundled in the Setup. Hash extraction uses the compiled
+    // zip2john.exe / rar2john.exe (no Perl); 7z/PDF use 7z2john.pl /
+    // pdf2john.pl via Strawberry Perl portable (downloaded on demand).
+    class JohnCracker
+    {
+    public:
+        using ProgressCallback = std::function<void(uint64_t downloaded, uint64_t total)>;
+        using StatusCallback = std::function<void()>; // called when status changed
+
+        enum class Mode { Wordlist, BruteForce };
+
+        struct CrackStatus
+        {
+            bool running = false;
+            bool finished = false;
+            bool found = false;
+            uint64_t guesses = 0;       // total candidates tried
+            double speedCps = 0.0;      // candidates per second
+            uint64_t elapsedSec = 0;
+            std::string currentTry;     // candidate john is currently trying
+            std::string foundPassword;
+            std::wstring error;
+            std::string levelText;      // e.g. "무차별 대입 4자리 (숫자+소문자)"
+        };
+
+        static const wchar_t* kJtrUrl;
+        static const wchar_t* kPerlUrl;
+
+        static std::wstring GetJohnDir();     // %LOCALAPPDATA%\PassBk\John
+        static std::wstring GetJohnRunDir();  // JohnDir\JtR\run
+        static std::wstring GetJohnExe();
+        static std::wstring GetPerlDir();     // JohnDir\perl
+        static bool IsJohnInstalled();
+        static bool EnsureJohnInstalled(const ProgressCallback& onProgress,
+            std::wstring& outError, const std::atomic<bool>* cancel = nullptr);
+        static bool EnsurePerlInstalled(const ProgressCallback& onProgress,
+            std::wstring& outError, const std::atomic<bool>* cancel = nullptr);
+
+        // Installed JtR version tag (e.g. "v1.9.1-ce") from version.txt.
+        // Returns "" when JtR is not installed.
+        static std::string GetInstalledVersion();
+
+        // Checks GitHub for the latest john-packages release.
+        // On success outLatestTag/outDownloadUrl are set; outDownloadUrl is
+        // the winX64_1_JtR.7z asset URL. (Unauthenticated API: 60 req/hour.)
+        static bool CheckForUpdate(std::string& outLatestTag,
+            std::wstring& outDownloadUrl, std::wstring& outError);
+
+        // Downloads + installs the given release (tag + asset URL).
+        // Preserves john.pot and session files. Must NOT run while cracking.
+        static bool UpdateJohn(const std::string& tag,
+            const std::wstring& downloadUrl, const ProgressCallback& onProgress,
+            std::wstring& outError, const std::atomic<bool>* cancel = nullptr);
+
+        // Extracts a john hash file from an archive. Returns false if the
+        // archive is not encrypted or the hash could not be extracted.
+        static bool ExtractHash(const std::wstring& archivePath,
+            const std::wstring& hashFile, std::wstring& outError,
+            const ProgressCallback& onProgress = nullptr,
+            const std::atomic<bool>* cancel = nullptr);
+
+        JohnCracker();
+        ~JohnCracker();
+
+        // Starts cracking in a worker thread. wordlistPath is used in
+        // Wordlist mode; charset (e.g. "0123...abc...") + minLen/maxLen in
+        // BruteForce mode. onStatus is invoked (from the worker thread)
+        // whenever the status struct is updated.
+        bool Start(const std::wstring& hashFile, Mode mode,
+            const std::wstring& wordlistPath, const std::string& charset,
+            int minLen, int maxLen, const StatusCallback& onStatus);
+        void Stop();    // terminates john, keeps session for resume
+        bool Resume(const StatusCallback& onStatus);
+        bool IsRunning() const { return m_status.running; }
+
+        CrackStatus GetStatus();
+        std::string GetLevelText();
+        // Brute-force total candidates up to maxLen (0 for wordlist mode).
+        uint64_t GetTotalGuesses();
+
+    private:
+        void WorkerMain();
+        void PollStatus();
+        void RefreshFoundPassword();
+        static bool RunCapture(const std::wstring& cmd, std::string& outStdout,
+            DWORD& outExitCode, const std::atomic<bool>* cancel = nullptr);
+        std::string BuildLevelText(uint64_t guesses);
+
+        std::wstring m_hashFile;
+        Mode m_mode = Mode::Wordlist;
+        std::wstring m_wordlistPath;
+        std::string m_charset;
+        int m_minLen = 1;
+        int m_maxLen = 8;
+        StatusCallback m_onStatus;
+        std::thread m_worker;
+        std::atomic<bool> m_stop{ false };
+        HANDLE m_johnProcess = NULL;
+        CrackStatus m_status;
+        std::mutex m_statusMutex;
+        std::wstring m_sessionDir; // JohnDir\session
+    };
+}

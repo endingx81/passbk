@@ -1,0 +1,685 @@
+#include "CrackPasswordDlg.h"
+
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shlwapi.h>
+#include <stdlib.h>
+#include "res/resource.h"
+#include "WordlistManager.h"
+
+#define WM_CRACK_DL_PROGRESS (WM_USER + 1)
+#define WM_CRACK_UPDATE      (WM_USER + 2)
+#define WM_CRACK_SETUP_DONE  (WM_USER + 3)
+#define WM_CRACK_CHECK_DONE  (WM_USER + 4)
+#define CRACK_TIMER_ID       1
+
+namespace PassBk
+{
+    namespace
+    {
+        std::wstring FormatCount(uint64_t n)
+        {
+            wchar_t buf[64];
+            if (n >= 1000000000ULL) swprintf_s(buf, L"%.2fB", n / 1e9);
+            else if (n >= 1000000ULL) swprintf_s(buf, L"%.2fM", n / 1e6);
+            else if (n >= 1000ULL) swprintf_s(buf, L"%.1fK", n / 1e3);
+            else swprintf_s(buf, L"%llu", n);
+            return buf;
+        }
+
+        std::wstring FormatTime(uint64_t sec)
+        {
+            wchar_t buf[64];
+            if (sec >= 3600) swprintf_s(buf, L"%llu시간 %llu분 %llu초", sec / 3600, (sec % 3600) / 60, sec % 60);
+            else if (sec >= 60) swprintf_s(buf, L"%llu분 %llu초", sec / 60, sec % 60);
+            else swprintf_s(buf, L"%llu초", sec);
+            return buf;
+        }
+
+        std::wstring FormatSpeed(double cps)
+        {
+            wchar_t buf[64];
+            if (cps >= 1000000.0) swprintf_s(buf, L"%.2fM개/초", cps / 1e6);
+            else if (cps >= 1000.0) swprintf_s(buf, L"%.1fK개/초", cps / 1e3);
+            else swprintf_s(buf, L"%.0f개/초", cps);
+            return buf;
+        }
+
+        std::string WstrToUtf8(const std::wstring& s)
+        {
+            if (s.empty()) return {};
+            int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, NULL, 0, NULL, NULL);
+            std::string out((size_t)n - 1, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, out.data(), n, NULL, NULL);
+            return out;
+        }
+    }
+
+    CrackPasswordDlg::CrackPasswordDlg(HWND hParent, const std::wstring& archivePath,
+        const FoundCallback& onFound)
+        : m_hParent(hParent), m_archivePath(archivePath), m_onFound(onFound)
+    {
+    }
+
+    CrackPasswordDlg::~CrackPasswordDlg()
+    {
+        Close();
+    }
+
+    void CrackPasswordDlg::Show()
+    {
+        if (m_hDlg)
+        {
+            BringToFront();
+            return;
+        }
+        HINSTANCE hInst = m_hParent
+            ? (HINSTANCE)GetWindowLongPtrW(m_hParent, GWLP_HINSTANCE)
+            : GetModuleHandleW(NULL);
+        m_hDlg = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_CRACK_PASSWORD),
+            m_hParent, DlgProc, (LPARAM)this);
+        if (m_hDlg) ShowWindow(m_hDlg, SW_SHOW);
+    }
+
+    void CrackPasswordDlg::BringToFront()
+    {
+        if (!m_hDlg) return;
+        ShowWindow(m_hDlg, SW_RESTORE);
+        SetForegroundWindow(m_hDlg);
+    }
+
+    void CrackPasswordDlg::Close()
+    {
+        if (m_downloadThread.joinable())
+        {
+            m_downloadCancel = true;
+            m_downloadThread.join();
+        }
+        if (m_setupThread.joinable()) m_setupThread.join();
+        if (m_checkThread.joinable()) m_checkThread.join();
+        if (m_cracking)
+        {
+            m_cracker.Stop();
+            m_cracking = false;
+        }
+        if (m_hDlg)
+        {
+            KillTimer(m_hDlg, CRACK_TIMER_ID);
+            DestroyWindow(m_hDlg);
+            m_hDlg = NULL;
+        }
+        if (!m_hashFile.empty())
+        {
+            DeleteFileW(m_hashFile.c_str());
+            m_hashFile.clear();
+        }
+    }
+
+    INT_PTR CALLBACK CrackPasswordDlg::DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
+    {
+        CrackPasswordDlg* pThis = nullptr;
+        if (msg == WM_INITDIALOG)
+        {
+            pThis = (CrackPasswordDlg*)lParam;
+            SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)pThis);
+            pThis->m_hDlg = hDlg;
+            pThis->OnInit();
+            return TRUE;
+        }
+        pThis = (CrackPasswordDlg*)GetWindowLongPtrW(hDlg, DWLP_USER);
+        if (!pThis) return FALSE;
+
+        switch (msg)
+        {
+        case WM_COMMAND:
+            pThis->OnCommand(wParam);
+            return TRUE;
+        case WM_TIMER:
+            if (wParam == CRACK_TIMER_ID) pThis->OnTimer();
+            return TRUE;
+        case WM_CRACK_DL_PROGRESS:
+            pThis->OnDownloadMessage(wParam, lParam);
+            return TRUE;
+        case WM_CRACK_UPDATE:
+            pThis->OnCrackUpdate();
+            return TRUE;
+        case WM_CRACK_SETUP_DONE:
+            EnableWindow(GetDlgItem(hDlg, IDC_CRACK_BTN_START), TRUE);
+            EnableWindow(GetDlgItem(hDlg, IDC_CRACK_BTN_STOP), FALSE);
+            return TRUE;
+        case WM_CRACK_CHECK_DONE:
+            pThis->OnCheckDone();
+            return TRUE;
+        case WM_CLOSE:
+            pThis->Close();
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    void CrackPasswordDlg::OnInit()
+    {
+        SetWindowTextW(GetDlgItem(m_hDlg, IDC_CRACK_LBL_TARGET), m_archivePath.c_str());
+        CheckDlgButton(m_hDlg, IDC_CRACK_RADIO_WORDLIST, BST_CHECKED);
+        CheckDlgButton(m_hDlg, IDC_CRACK_CHK_DIGITS, BST_CHECKED);
+        CheckDlgButton(m_hDlg, IDC_CRACK_CHK_LOWER, BST_CHECKED);
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MINLEN, L"1");
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MAXLEN, L"8");
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), FALSE);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), FALSE);
+        if (m_archivePath.empty())
+        {
+            SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_TARGET, L"파일을 선택하세요.");
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), FALSE);
+        }
+        RefreshWordlistCombo();
+        UpdateModeControls();
+        UpdateJtrVersionLabel();
+        SetTimer(m_hDlg, CRACK_TIMER_ID, 1000, NULL);
+        SetStatusText(L"시작을 누르면 John the Ripper를 준비합니다 (첫 사용 시 다운로드).");
+        UpdateStatusUI();
+    }
+
+    void CrackPasswordDlg::RefreshWordlistCombo()
+    {
+        HWND hCmb = GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST);
+        SendMessageW(hCmb, CB_RESETCONTENT, 0, 0);
+        auto lists = WordlistManager::ListWordlists();
+        int sel = -1;
+        for (size_t i = 0; i < lists.size(); ++i)
+        {
+            size_t slash = lists[i].find_last_of(L"\\/");
+            std::wstring name = (slash == std::wstring::npos) ? lists[i] : lists[i].substr(slash + 1);
+            int idx = (int)SendMessageW(hCmb, CB_ADDSTRING, 0, (LPARAM)name.c_str());
+            SendMessageW(hCmb, CB_SETITEMDATA, idx, (LPARAM)i);
+            if (sel < 0) sel = idx;
+        }
+        // Store full paths in window property via combo item data index into a member list.
+        m_wordlistPaths = lists;
+        if (sel >= 0) SendMessageW(hCmb, CB_SETCURSEL, sel, 0);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START),
+            !m_archivePath.empty() &&
+            (!lists.empty() || IsDlgButtonChecked(m_hDlg, IDC_CRACK_RADIO_BRUTE) == BST_CHECKED));
+    }
+
+    void CrackPasswordDlg::UpdateModeControls()
+    {
+        bool wordlist = IsDlgButtonChecked(m_hDlg, IDC_CRACK_RADIO_WORDLIST) == BST_CHECKED;
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST), wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_BROWSE_WORDLIST), wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_DOWNLOAD_CYCLONE), wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_DOWNLOAD_ROCKYOU), wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_CHK_DIGITS), !wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_CHK_LOWER), !wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_CHK_UPPER), !wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_CHK_SYMBOL), !wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_EDT_MINLEN), !wordlist);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_EDT_MAXLEN), !wordlist);
+    }
+
+    std::wstring CrackPasswordDlg::BuildCharset()
+    {
+        std::string cs;
+        if (IsDlgButtonChecked(m_hDlg, IDC_CRACK_CHK_DIGITS) == BST_CHECKED)
+            cs += "0123456789";
+        if (IsDlgButtonChecked(m_hDlg, IDC_CRACK_CHK_LOWER) == BST_CHECKED)
+            cs += "abcdefghijklmnopqrstuvwxyz";
+        if (IsDlgButtonChecked(m_hDlg, IDC_CRACK_CHK_UPPER) == BST_CHECKED)
+            cs += "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        if (IsDlgButtonChecked(m_hDlg, IDC_CRACK_CHK_SYMBOL) == BST_CHECKED)
+            cs += "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+        return std::wstring(cs.begin(), cs.end());
+    }
+
+    void CrackPasswordDlg::OnCommand(WPARAM wParam)
+    {
+        int id = LOWORD(wParam);
+        switch (id)
+        {
+        case IDC_CRACK_BTN_BROWSE_FILE:
+        {
+            if (m_cracking) break;
+            wchar_t file[MAX_PATH] = {};
+            OPENFILENAMEW ofn = { sizeof(ofn) };
+            ofn.hwndOwner = m_hDlg;
+            ofn.lpstrFilter = L"압축 파일 (*.zip;*.rar;*.7z;*.pdf)\0*.zip;*.rar;*.7z;*.pdf\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0모든 파일 (*.*)\0*.*\0";
+            ofn.lpstrFile = file;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (GetOpenFileNameW(&ofn))
+            {
+                m_archivePath = file;
+                m_hashReady = false;
+                if (!m_hashFile.empty())
+                {
+                    DeleteFileW(m_hashFile.c_str());
+                    m_hashFile.clear();
+                }
+                SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_TARGET, m_archivePath.c_str());
+                SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, L"");
+                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), FALSE);
+                RefreshWordlistCombo();
+                SetStatusText(L"파일을 선택했습니다. 시작을 누르세요.");
+            }
+            break;
+        }
+        case IDC_CRACK_RADIO_WORDLIST:
+        case IDC_CRACK_RADIO_BRUTE:
+            UpdateModeControls();
+            RefreshWordlistCombo();
+            break;
+        case IDC_CRACK_BTN_BROWSE_WORDLIST:
+        {
+            wchar_t file[MAX_PATH] = {};
+            OPENFILENAMEW ofn = { sizeof(ofn) };
+            ofn.hwndOwner = m_hDlg;
+            ofn.lpstrFilter = L"텍스트 사전 (*.txt)\0*.txt\0모든 파일 (*.*)\0*.*\0";
+            ofn.lpstrFile = file;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (GetOpenFileNameW(&ofn))
+            {
+                m_wordlistPaths.push_back(file);
+                HWND hCmb = GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST);
+                size_t slash = std::wstring(file).find_last_of(L"\\/");
+                std::wstring name = (slash == std::wstring::npos)
+                    ? file : std::wstring(file).substr(slash + 1);
+                int idx = (int)SendMessageW(hCmb, CB_ADDSTRING, 0, (LPARAM)name.c_str());
+                SendMessageW(hCmb, CB_SETCURSEL, idx, 0);
+            }
+            break;
+        }
+        case IDC_CRACK_BTN_DOWNLOAD_CYCLONE:
+            StartDownload(0);
+            break;
+        case IDC_CRACK_BTN_DOWNLOAD_ROCKYOU:
+            StartDownload(1);
+            break;
+        case IDC_CRACK_BTN_CHECK_UPDATE:
+            CheckForJtrUpdate();
+            break;
+        case IDC_CRACK_BTN_START:
+        {
+            // Capture parameters on the UI thread (window reads are not
+            // thread-safe); the setup thread uses these members.
+            bool wordlist = IsDlgButtonChecked(m_hDlg, IDC_CRACK_RADIO_WORDLIST) == BST_CHECKED;
+            m_startMode = wordlist ? JohnCracker::Mode::Wordlist : JohnCracker::Mode::BruteForce;
+            m_setupWordlist.clear();
+            if (wordlist)
+            {
+                HWND hCmb = GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST);
+                int sel = (int)SendMessageW(hCmb, CB_GETCURSEL, 0, 0);
+                if (sel < 0 || (size_t)sel >= m_wordlistPaths.size())
+                {
+                    SetStatusText(L"사전 파일을 선택하세요.");
+                    break;
+                }
+                m_setupWordlist = m_wordlistPaths[sel];
+            }
+            else
+            {
+                m_setupCharset = WstrToUtf8(BuildCharset());
+                wchar_t buf[16] = {};
+                GetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MINLEN, buf, 16);
+                m_setupMinLen = _wtoi(buf);
+                GetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MAXLEN, buf, 16);
+                m_setupMaxLen = _wtoi(buf);
+                if (m_setupMinLen < 1) m_setupMinLen = 1;
+                if (m_setupMaxLen < m_setupMinLen) m_setupMaxLen = m_setupMinLen;
+                if (m_setupMaxLen > 16) m_setupMaxLen = 16;
+                if (m_setupCharset.empty())
+                {
+                    SetStatusText(L"문자 종류를 하나 이상 선택하세요.");
+                    break;
+                }
+            }
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), FALSE);
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), TRUE);
+            SetStatusText(L"준비 중...");
+            if (m_setupThread.joinable()) m_setupThread.join();
+            m_setupThread = std::thread(&CrackPasswordDlg::SetupThreadMain, this);
+            break;
+        }
+        case IDC_CRACK_BTN_STOP:
+            if (m_cracking)
+            {
+                m_cracker.Stop();
+                m_cracking = false;
+                SetStatusText(L"중지했습니다. 다시 시작하면 이어서 계속합니다.");
+                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), TRUE);
+                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), FALSE);
+                UpdateStatusUI();
+            }
+            break;
+        case IDC_CRACK_BTN_EXTRACT:
+        {
+            auto st = m_cracker.GetStatus();
+            if (st.found && m_onFound)
+            {
+                std::string pw = st.foundPassword;
+                Close();
+                m_onFound(pw);
+            }
+            break;
+        }
+        case IDC_CRACK_BTN_CLOSE:
+        case IDCANCEL:
+            if (m_cracking)
+            {
+                if (MessageBoxW(m_hDlg, L"암호 탐색이 진행 중입니다. 중지하고 닫을까요?",
+                    L"PassBk", MB_YESNO | MB_ICONQUESTION) != IDYES)
+                    break;
+            }
+            Close();
+            break;
+        }
+    }
+
+    void CrackPasswordDlg::SetupThreadMain()
+    {
+        auto postProgress = [&](uint64_t d, uint64_t t)
+        {
+            m_dlDownloaded = d;
+            m_dlTotal = t;
+            if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 0, 0);
+        };
+        auto postStatus = [&](const std::wstring& s)
+        {
+            m_dlLabel = s;
+            if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 0, 0);
+        };
+
+        std::wstring err;
+        if (!JohnCracker::IsJohnInstalled())
+        {
+            postStatus(L"John the Ripper 다운로드 중... (첫 사용 시 1회)");
+            if (!JohnCracker::EnsureJohnInstalled(postProgress, err))
+            {
+                m_dlLabel = L"John the Ripper 준비 실패: " + err;
+                if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 0, 0);
+                if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_SETUP_DONE, 0, 0);
+                return;
+            }
+        }
+
+        if (!m_hashReady)
+        {
+            postStatus(L"암호 해시 추출 중...");
+            wchar_t tempPath[MAX_PATH] = {};
+            GetTempPathW(MAX_PATH, tempPath);
+            m_hashFile = std::wstring(tempPath) + L"passbk_crack.hash";
+            if (!JohnCracker::ExtractHash(m_archivePath, m_hashFile, err, postProgress))
+            {
+                m_dlLabel = L"해시 추출 실패: " + err;
+                if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 0, 0);
+                if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_SETUP_DONE, 0, 0);
+                return;
+            }
+            m_hashReady = true;
+        }
+
+        // Parameters were captured on the UI thread (see OnCommand).
+        m_cracking = true;
+        if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_UPDATE, 0, 0);
+        m_cracker.Start(m_hashFile, m_startMode, m_setupWordlist, m_setupCharset,
+            m_setupMinLen, m_setupMaxLen,
+            [&]() { if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_UPDATE, 0, 0); });
+    }
+
+    void CrackPasswordDlg::StartDownload(int which)
+    {
+        if (m_downloading) return;
+        if (m_downloadThread.joinable()) m_downloadThread.join();
+        m_downloadCancel = false;
+        m_downloading = true;
+        m_downloadWhich = which;
+        m_dlLabel = (which == 0)
+            ? L"Cyclone 사전 다운로드 중... (667MB)"
+            : (which == 1)
+                ? L"RockYou 사전 다운로드 중... (133MB)"
+                : L"John the Ripper 업데이트 다운로드 중...";
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_DOWNLOAD_CYCLONE), FALSE);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_DOWNLOAD_ROCKYOU), FALSE);
+        if (which == 2)
+        {
+            // john.exe 교체 중에는 탐색 시작/업데이트 확인을 막는다.
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), FALSE);
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_CHECK_UPDATE), FALSE);
+        }
+        m_downloadThread = std::thread(&CrackPasswordDlg::DownloadThreadMain, this, which);
+    }
+
+    void CrackPasswordDlg::DownloadThreadMain(int which)
+    {
+        auto progress = [&](uint64_t d, uint64_t t)
+        {
+            m_dlDownloaded = d;
+            m_dlTotal = t;
+            if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 0, 0);
+        };
+        std::wstring err;
+        bool ok = false;
+        if (which == 0)
+            ok = WordlistManager::DownloadCyclone(progress, err, &m_downloadCancel);
+        else if (which == 1)
+            ok = WordlistManager::DownloadRockYou(progress, err, &m_downloadCancel);
+        else
+            ok = JohnCracker::UpdateJohn(m_latestTag, m_updateUrl, progress, err,
+                &m_downloadCancel);
+        m_downloading = false;
+        if (which == 2)
+        {
+            m_dlLabel = ok
+                ? (L"John the Ripper 업데이트 완료 (" +
+                    std::wstring(m_latestTag.begin(), m_latestTag.end()) + L").")
+                : (L"업데이트 실패: " + err);
+        }
+        else
+        {
+            m_dlLabel = ok
+                ? ((which == 0) ? L"Cyclone 사전 다운로드 완료." : L"RockYou 사전 다운로드 완료.")
+                : (L"사전 다운로드 실패: " + err);
+        }
+        if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 1, 0);
+    }
+
+    void CrackPasswordDlg::OnDownloadMessage(WPARAM wParam, LPARAM)
+    {
+        HWND hBar = GetDlgItem(m_hDlg, IDC_CRACK_PROG_BAR);
+        if (m_dlTotal > 0)
+        {
+            int pct = (int)(m_dlDownloaded * 100 / m_dlTotal);
+            SendMessageW(hBar, PBM_SETPOS, pct, 0);
+            wchar_t buf[128];
+            swprintf_s(buf, L"%s (%llu / %llu MB)",
+                m_dlLabel.c_str(),
+                m_dlDownloaded / (1024 * 1024),
+                m_dlTotal / (1024 * 1024));
+            SetStatusText(buf);
+        }
+        else
+        {
+            SendMessageW(hBar, PBM_SETPOS, 0, 0);
+            SetStatusText(m_dlLabel);
+        }
+        if (wParam == 1) // download finished
+        {
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_DOWNLOAD_CYCLONE), TRUE);
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_DOWNLOAD_ROCKYOU), TRUE);
+            if (m_downloadWhich == 2)
+            {
+                UpdateJtrVersionLabel();
+                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_CHECK_UPDATE), TRUE);
+                if (!m_archivePath.empty())
+                    EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), TRUE);
+            }
+            RefreshWordlistCombo();
+        }
+    }
+
+    void CrackPasswordDlg::OnCrackUpdate()
+    {
+        auto st = m_cracker.GetStatus();
+        if (st.running && !m_cracking)
+        {
+            m_cracking = true;
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), FALSE);
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), TRUE);
+        }
+        UpdateStatusUI();
+        if (st.finished)
+        {
+            m_cracking = false;
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), TRUE);
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), FALSE);
+            if (st.found)
+            {
+                std::wstring foundW(st.foundPassword.begin(), st.foundPassword.end());
+                SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, foundW.c_str());
+                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), TRUE);
+                SetStatusText(L"암호를 찾았습니다!");
+            }
+            else if (!st.error.empty())
+            {
+                SetStatusText(L"오류: " + st.error);
+            }
+            else
+            {
+                SetStatusText(L"암호를 찾지 못했습니다. 다른 사전이나 더 긴 길이를 시도해 보세요.");
+            }
+        }
+    }
+
+    void CrackPasswordDlg::OnTimer()
+    {
+        if (m_cracking) UpdateStatusUI();
+    }
+
+    void CrackPasswordDlg::UpdateStatusUI()
+    {
+        auto st = m_cracker.GetStatus();
+        std::wstring levelW(st.levelText.begin(), st.levelText.end());
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_LEVEL, levelW.c_str());
+
+        std::wstring g = FormatCount(st.guesses) + L"개 시도";
+        if (!st.currentTry.empty())
+        {
+            std::wstring t(st.currentTry.begin(), st.currentTry.end());
+            g += L" (현재: " + t + L")";
+        }
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_GUESSES, g.c_str());
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_SPEED, FormatSpeed(st.speedCps).c_str());
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_ELAPSED, FormatTime(st.elapsedSec).c_str());
+
+        std::wstring eta = L"알 수 없음";
+        if (m_startMode == JohnCracker::Mode::BruteForce && st.speedCps > 0)
+        {
+            uint64_t total = m_cracker.GetTotalGuesses();
+            if (total > st.guesses)
+            {
+                uint64_t remain = total - st.guesses;
+                eta = FormatTime((uint64_t)(remain / st.speedCps));
+            }
+            else eta = L"곧 완료";
+        }
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_ETA, eta.c_str());
+    }
+
+    void CrackPasswordDlg::SetStatusText(const std::wstring& text)
+    {
+        if (m_hDlg) SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_STATUS, text.c_str());
+    }
+
+    void CrackPasswordDlg::UpdateJtrVersionLabel()
+    {
+        std::string ver = JohnCracker::GetInstalledVersion();
+        std::wstring text;
+        if (ver.empty())
+            text = L"미설치 (시작을 누르면 다운로드합니다)";
+        else
+            text = L"v" + std::wstring(ver.begin() + (ver[0] == 'v' ? 1 : 0), ver.end()) +
+                L" 설치됨";
+        SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_JTR_VERSION, text.c_str());
+    }
+
+    void CrackPasswordDlg::CheckForJtrUpdate()
+    {
+        if (m_cracking)
+        {
+            SetStatusText(L"암호 탐색 중에는 업데이트할 수 없습니다.");
+            return;
+        }
+        if (m_downloading || m_checkThread.joinable())
+        {
+            SetStatusText(L"이미 확인/다운로드 중입니다.");
+            return;
+        }
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_CHECK_UPDATE), FALSE);
+        SetStatusText(L"John the Ripper 최신 버전 확인 중...");
+        m_checkThread = std::thread(&CrackPasswordDlg::CheckThreadMain, this);
+    }
+
+    void CrackPasswordDlg::CheckThreadMain()
+    {
+        m_latestTag.clear();
+        m_updateUrl.clear();
+        m_checkError.clear();
+        m_updateAvailable = false;
+        std::string latest;
+        std::wstring url;
+        std::wstring err;
+        if (!JohnCracker::CheckForUpdate(latest, url, err))
+        {
+            m_checkError = err;
+        }
+        else
+        {
+            m_latestTag = latest;
+            m_updateUrl = url;
+            std::string installed = JohnCracker::GetInstalledVersion();
+            m_updateAvailable = !installed.empty() && installed != latest;
+            if (installed.empty())
+                m_checkError = L"John the Ripper가 아직 설치되지 않았습니다. "
+                    L"시작을 누르면 다운로드합니다.";
+        }
+        if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_CHECK_DONE, 0, 0);
+    }
+
+    void CrackPasswordDlg::OnCheckDone()
+    {
+        if (m_checkThread.joinable()) m_checkThread.join();
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_CHECK_UPDATE), TRUE);
+        if (!m_checkError.empty())
+        {
+            SetStatusText(m_checkError);
+            return;
+        }
+        if (!m_updateAvailable)
+        {
+            std::wstring msg = L"이미 최신 버전입니다 (";
+            msg += std::wstring(m_latestTag.begin(), m_latestTag.end());
+            msg += L").";
+            SetStatusText(msg);
+            return;
+        }
+        std::string installed = JohnCracker::GetInstalledVersion();
+        std::wstring q = L"새 버전이 있습니다.\n\n현재: ";
+        q += std::wstring(installed.begin(), installed.end());
+        q += L"\n최신: ";
+        q += std::wstring(m_latestTag.begin(), m_latestTag.end());
+        q += L"\n\n지금 업데이트할까요? (찾은 암호 기록은 유지됩니다)";
+        if (MessageBoxW(m_hDlg, q.c_str(), L"PassBk - John the Ripper 업데이트",
+            MB_YESNO | MB_ICONQUESTION) != IDYES)
+        {
+            SetStatusText(L"업데이트를 취소했습니다.");
+            return;
+        }
+        StartJtrUpdate();
+    }
+
+    void CrackPasswordDlg::StartJtrUpdate()
+    {
+        if (m_downloading) return;
+        StartDownload(2);
+    }
+}
