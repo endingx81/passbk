@@ -106,6 +106,13 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.2.0.0 (517,120 bytes). Setup: `PassBkSetup.exe` 3,189,220 bytes + `PassBkSetup.zip` 2,947,112 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 1d35a4a, 태그 v1.2.0, 릴리즈 id 466012044 (에셋 2개).
 
+## v1.2.1 — GPU 로딩 표시 (2026-12-02)
+- **요청 (사용자)**: hashcat 시작 시 그래픽카드 데이터 로딩 중이라고 나오게 해달라고 함 (시작 후 ~10-15초간 0개 시도로 보여서 멈춘 것처럼 보임).
+- **수정**: `CrackStatus`에 `statusText` 추가. hashcat 시작 시 "그래픽카드 데이터 로딩 중..."을 수준/상태 라벨에 표시하고, 첫 Progress 줄이 들어오면 "암호 탐색 중 (GPU)" + 실제 자리수로 전환. 대화상자 `UpdateStatusUI`가 `statusText`가 있을 때만 상태 라벨을 갱신 (JtR 경로는 기존 동작 유지).
+- **검증 (PC GUI 자동화 테스트)**: 5초·10초 폴에서 "그래픽카드 데이터 로딩 중..." 표시, 15초 폴에서 "암호 탐색 중 (GPU)" + 7자리 + 40.27B 시도 + 17,805M개/초로 전환, 35초에 "abcdefgh" 찾음.
+- **빌드**: PassBk.exe v1.2.1.0. Setup: `PassBkSetup.exe` 3,167,685 bytes + `PassBkSetup.zip` 2,924,326 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 43a74ca, 태그 v1.2.1, 릴리즈 id 466022245 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
