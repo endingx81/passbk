@@ -1124,6 +1124,15 @@ namespace PassBk
     void JohnCracker::Stop()
     {
         m_stop = true;
+        // v1.3.4: john.exe is a 9KB launcher; the real worker is its child
+        // (john-avx2-omp.exe). TerminateProcess on the launcher alone leaves
+        // the child running orphaned (CPU burn). Kill the whole job tree.
+        if (m_johnJob)
+        {
+            TerminateJobObject(m_johnJob, 1);
+            CloseHandle(m_johnJob);
+            m_johnJob = NULL;
+        }
         if (m_johnProcess)
         {
             TerminateProcess(m_johnProcess, 1);
@@ -1335,6 +1344,22 @@ namespace PassBk
             return;
         }
         m_johnProcess = pi.hProcess;
+        // v1.3.4: put the launcher in a job object so stopping kills the
+        // whole tree (launcher + john-avx2-omp.exe child). KILL_ON_JOB_CLOSE
+        // also kills john if PassBk itself is killed/crashes (no orphan).
+        {
+            HANDLE hJob = CreateJobObjectW(NULL, NULL);
+            if (hJob)
+            {
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+                jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+                if (AssignProcessToJobObject(hJob, pi.hProcess))
+                    m_johnJob = hJob;
+                else
+                    CloseHandle(hJob);
+            }
+        }
 
         auto startTime = std::chrono::steady_clock::now();
         std::string lineBuf;
@@ -1344,6 +1369,8 @@ namespace PassBk
         {
             if (m_stop.load())
             {
+                HANDLE hJob = m_johnJob; // may be NULL if Stop() already closed it
+                if (hJob) TerminateJobObject(hJob, 1);
                 TerminateProcess(pi.hProcess, 1);
                 break;
             }
@@ -1465,6 +1492,7 @@ namespace PassBk
         CloseHandle(pi.hThread);
         CloseHandle(hRead);
         if (m_johnProcess == pi.hProcess) m_johnProcess = NULL;
+        if (m_johnJob) { CloseHandle(m_johnJob); m_johnJob = NULL; }
 
         bool stopped = m_stop.load();
         RefreshFoundPassword();

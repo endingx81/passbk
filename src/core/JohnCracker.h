@@ -132,6 +132,7 @@ namespace PassBk
         std::thread m_worker;
         std::atomic<bool> m_stop{ false };
         HANDLE m_johnProcess = NULL;
+        HANDLE m_johnJob = NULL; // job object holding the john tree (launcher + real binary)
         CrackStatus m_status;
         std::mutex m_statusMutex;
         double m_rateCps = 0.0; // calibrated cracking rate for this hash format
