@@ -144,6 +144,15 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.3.2.0, 544,256 bytes. Setup: `PassBkSetup.exe` 3,304,170 bytes + `PassBkSetup.zip` 3,060,231 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 01806c4, 태그 v1.3.2, 릴리즈 id 466090005 (에셋 2개).
 
+## v1.3.3 — 창 닫은 뒤 프로세스 잔존(좀비) 수정 (2026-12-02)
+- **요청 (사용자)**: "pasbk가 한번 앱으로 열리고 닫으면, 다음은 백그라운드로 열리는데 화면에 아무것도 안나와서 사용할수가 없어".
+- **원인**: 모달리스 다이얼로그를 주 창으로 쓰는 앱인데, 창을 닫아도 `GetMessageW`가 0을 반환하지 않아서 메시지 루프가 끝나지 않음. `Close()`가 `DestroyWindow`로 창을 없애고 `m_hDlg=NULL`로 만들지만, 그 뒤에 도착하는 메시지가 없어서 메인 스레드가 `GetMessageW`에서 영원히 블록됨 (스레드 상태 Wait/UserRequest로 확인). 프로세스가 백그라운드에 살아남아 싱글 인스턴스 뮤텍스(`PassBk_SingleInstance_2026`)를 계속 잡고 있음. 다음 실행은 뮤텍스를 보고 `FindWindowW`로 창을 찾는데 창은 이미 없어서 NULL → 조용히 종료. 그래서 사용자는 실행해도 아무 창도 못 봄. WM_NULL을 메인 스레드에 포스트하면 프로세스가 즉시 종료되는 것으로 루프 블록을 확정.
+- **수정 1 (근본)**: `CrackPasswordDlg::Close()`에서 창 파괴 후 `PostQuitMessage(0)` 호출 → `GetMessageW`가 0을 반환하고 메인 루프가 빠져나가 프로세스 종료.
+- **수정 2 (방어)**: `main.cpp` 싱글 인스턴스 분기 — 뮤텍스는 있는데 창이 없으면 1초 기다려 재시도하고, 그래도 창이 없으면 좀비로 간주하고 새 창을 그냥 띄움 (조용히 종료하면 사용자가 창을 전혀 못 봄). 뮤텍스 핸들은 유지해서 이 인스턴스가 살아있는 동안 다른 인스턴스가 중복 실행되지 않음.
+- **검증 (PC GUI 자동화 테스트)**: (1) 실행→닫기→프로세스 종료 확인 PASS (이전엔 프로세스 잔존). (2) 다시 실행→창 뜸 PASS. (3) 구 빌드(v1.3.2) 좀비를 일부러 남기고 새 빌드 실행→창 뜸 PASS (좀비 PID와 새 PID 공존). (4) 싱글 인스턴스 bring-to-front PASS (두 번째 실행이 기존 창을 앞으로 가져오고 프로세스는 1개 유지 — `FindWindowW` 제목 인코딩 정상 확인).
+- **빌드**: PassBk.exe v1.3.3.0, 543,744 bytes. Setup: `PassBkSetup.exe` 3,291,007 bytes + `PassBkSetup.zip` 3,047,077 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 70b8431.
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -172,3 +181,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **(v1.3.2) CreateProcessW의 인자 순서를 헷갈리지 말 것.** lpEnvironment가 7번째, lpCurrentDirectory가 8번째. 작업 디렉토리를 7번째에 넣으면 C2664. 7za `u`를 temp 디렉토리 기준으로 실행하려면 lpCurrentDirectory(8번째)에 넣을 것.
 - **(v1.3.2) 새 헬퍼를 넣기 전에 같은 이름이 파일에 이미 있는지 grep으로 확인할 것.** `ReadTextFile`/`WriteTextFile`을 새로 만들었는데 이미 같은 시그니처가 있어서 C2084 중복 정의. (v1.1.5의 TrimStr 실수와 같은 함정 — 이번엔 기존 헬퍼를 재사용하는 것으로 해결.)
 - **(v1.3.2) `std::vector`를 쓰는 헤더는 `<vector>`를 포함할 것.** SevenZipHelper.h에 `UpdateFiles` 선언을 추가하면서 `<vector>` include를 빼먹어 C2039.
+- **(v1.3.3) 모달리스 다이얼로그를 주 창으로 쓰는 앱은 창을 닫는다고 프로세스가 끝나지 않는다.** `DestroyWindow`로 창을 없애도 `GetMessageW`는 0을 반환하지 않아서 메시지 루프가 블록됨. 창 닫을 때 `PostQuitMessage(0)`를 명시적으로 호출할 것. (v1.1.1에서 싱글 인스턴스 뮤텍스를 넣을 때 이걸 안 해서, 닫은 뒤 좀비 프로세스가 뮤텍스를 잡고 다음 실행을 조용히 막는 버그가 v1.3.2까지 살아남음.)
+- **(v1.3.3) 싱글 인스턴스 분기는 "뮤텍스 있음 + 창 없음"을 조용히 종료로 처리하면 안 된다.** 그 조합은 좀비 프로세스(창은 없고 뮤텍스만 잡음)인데, 조용히 종료하면 사용자는 창을 전혀 못 봄. 재시도 후에도 창이 없으면 좀비로 간주하고 새 창을 띄울 것.
+- **(v1.3.3) 프로세스가 안 죽는 원인은 스레드 상태로 확인할 것.** 메인 스레드 Wait/UserRequest + CPU 거의 0 = `GetMessageW` 블록. 조인 대기가 아니라 메시지 루프 문제였음. WM_NULL을 메인 스레드에 포스트해서 프로세스가 끝나면 루프 블록 확정.
+- **(v1.3.3) 소스 파일의 줄바꿈을 확인하고 앵커를 맞출 것.** main.cpp는 LF 전용, CrackPasswordDlg.cpp는 LF 위주 혼합이라 `\r\n` 앵커가 안 맞음. 바이트 단위로 실제 줄바꿈을 확인한 뒤 스크립트를 쓸 것. (Close()의 `if (m_hDlg)`는 8칸 들여쓰기라 4칸 앵커도 안 맞았음.)
