@@ -65,6 +65,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **원인 2 (무차별 대입 옵션 — 코드상 정상, 방어적 수정)**: `UpdateModeControls` + 라디오 BN_CLICKED 처리는 코드 검토상 정상이었고, 설치된 exe 해시도 소스와 일치함. 재현이 안 되는 GUI 동작이라 원인을 단정할 수 없어, 라디오 핸들러에서 `CheckDlgButton`으로 두 라디오의 체크 상태를 직접 맞춘 뒤 `UpdateModeControls`를 부르게 변경 — 자동 전환(BS_AUTORADIOBUTTON)에만 의존하지 않음.
 - **수정 3 (아이콘)**: 프로그램 아이콘이 아예 없었음 (.rc에 ICON 리소스 없음, WM_SETICON 없음). 금색 열린 자물쇠+열쇠/파란 배경 아이콘 생성 (16/32/48/256 .ico) → `res\PassBk.ico` 추가, `IDI_PASSBK_ICON` (201) 정의, `OnInit`에서 WM_SETICON(ICON_BIG/SMALL) 설정. exe 파일 아이콘(탐색기/바탕화면)은 .rc의 첫 ICON 리소스로 자동 적용됨.
 - **빌드**: PassBk.exe 433,664 bytes, v1.1.2.0. Setup: `PassBkSetup.exe` 2,940,980 bytes + `PassBkSetup.zip` 2,698,567 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 499cd2a, 태그 v1.1.2, 릴리즈 id 465920339 (에셋 2개).
 
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
