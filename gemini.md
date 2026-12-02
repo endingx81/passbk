@@ -58,6 +58,14 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **참고**: 기존에 설치된 구 PassBreak(C:\Program Files\PassBreak)는 새 설치와 폴더가 달라서 그대로 남음 — Windows 설정에서 제거해야 함.
 - JtR 1.9.1-ce + Cyclone/RockYou 사전 온디맨드 다운로드.
 
+## v1.1.2 — 무차별 대입 옵션 활성화 + 찾은 암호 인식 + 프로그램 아이콘 (2026-12-02)
+- **증상 (사용자 보고)**: (1) "무차별 대입으로 찾기"를 눌러도 숫자/소문자/대문자/기호/길이 옵션이 활성화 안 됨. (2) 찾기했는데 "찾았다"고 나오는데 "no password"라고 나오고 실제로 못 찾음. (3) 프로그램 아이콘 없음.
+- **⭐ 원인 1 (확인됨 — --show 파서 버그)**: `JohnCracker::RefreshFoundPassword`가 `john --show` 출력을 `<name>:<password>:<uid>:...` (콜론 2개)로만 가정하고, 콜론이 2개 미만인 줄은 건너뜀. 그런데 JtR 1.9.1-ce는 ZIP(pkzip) 해시를 찾으면 `--show`에 `test.zip:dragon`처럼 **콜론 1개**로 출력함 (PC에서 직접 재현 확인: `john --show` 출력이 `test.zip:dragon` + `1 password hash cracked, 0 left`). 그래서 ZIP 암호를 찾아놓고도 프로그램은 "못 찾음"으로 처리함. 참고: 사용자 john.pot에는 하네스 테스트 때 찾은 "dragon" 1건만 있고, 사용자 압축파일 해시는 크랙된 적이 없음 — 즉 사용자 파일은 아직 못 찾은 상태였음.
+- **수정 1**: 파서를 두 가지 형식 모두 처리하게 변경 — 콜론 1개면 나머지 전체가 암호, 콜론 2개 이상이면 첫 번째~두 번째 콜론 사이가 암호. 헤더/요약 줄은 건너뜀 ("Using default input encoding: UTF-8"에도 콜론이 있어서 반드시 제외해야 함, "Session"/"Loaded"/"Will run"/"Press"/"Node" 시작 줄 + "password hash" 포함 줄 제외).
+- **원인 2 (무차별 대입 옵션 — 코드상 정상, 방어적 수정)**: `UpdateModeControls` + 라디오 BN_CLICKED 처리는 코드 검토상 정상이었고, 설치된 exe 해시도 소스와 일치함. 재현이 안 되는 GUI 동작이라 원인을 단정할 수 없어, 라디오 핸들러에서 `CheckDlgButton`으로 두 라디오의 체크 상태를 직접 맞춘 뒤 `UpdateModeControls`를 부르게 변경 — 자동 전환(BS_AUTORADIOBUTTON)에만 의존하지 않음.
+- **수정 3 (아이콘)**: 프로그램 아이콘이 아예 없었음 (.rc에 ICON 리소스 없음, WM_SETICON 없음). 금색 열린 자물쇠+열쇠/파란 배경 아이콘 생성 (16/32/48/256 .ico) → `res\PassBk.ico` 추가, `IDI_PASSBK_ICON` (201) 정의, `OnInit`에서 WM_SETICON(ICON_BIG/SMALL) 설정. exe 파일 아이콘(탐색기/바탕화면)은 .rc의 첫 ICON 리소스로 자동 적용됨.
+- **빌드**: PassBk.exe 433,664 bytes, v1.1.2.0. Setup: `PassBkSetup.exe` 2,940,980 bytes + `PassBkSetup.zip` 2,698,567 bytes (프로젝트 폴더).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -65,5 +73,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - (2026-12-02) SevenZipHelper.cpp에서 `std::vector`를 쓰면서 `<vector>` include를 빼먹어 C2039 빌드 오류 — std::vector 쓰면 `<vector>` 포함할 것.
 - (2026-12-02) SevenZipHelper는 7za.exe를 exe 옆에서 찾는데, 콘솔 테스트 하네스가 D:\tmp\에 있으면 못 찾아서 JtR 설치 실패 — 테스트할 땐 7za.exe를 하네스 옆에 복사할 것.
 - (2026-12-02) SSH로 띄운 GUI 프로세스는 세션 0(Services)에 가면 창이 안 보이고 죽을 수 있음 — Console 세션 프로세스는 살아남음. GUI 동작 확인은 SSH tasklist/MainWindowTitle로 안 되고 사용자가 직접 화면에서 확인할 것.
+- (2026-12-02) **john --show 출력 형식을 단정하지 말 것.** `--show`가 항상 `<name>:<password>:<uid>:...` (7필드)라고 가정하고 콜론 2개를 요구했는데, JtR 1.9.1-ce는 ZIP 해시를 `name:password` (콜론 1개)로 출력함. 찾아놓고도 "못 찾음"이 됨. 외부 도구 출력 형식은 실제 출력으로 확인하고, 두 가지 형식을 모두 처리할 것.
+- (2026-12-02) **"no password"는 PassBk 문자열이 아니었다.** 소스 전수 grep에 없음 — JtR의 "No password hashes loaded"나 "암호를 찾지 못했습니다"를 사용자가 요약한 표현일 가능성이 큼. 사용자의 문구를 그대로 믿고 소스에서 찾지 말고, 실제 로그/pot 파일로 확인할 것 (john.pot에는 하네스 "dragon" 1건만 있었고 사용자 해시는 크랙된 적이 없었음).
 - (2026-12-02) **GitHub API는 compact JSON을 반환한다** (`"tag_name":"v1.9.1-ce"` — 콜론 뒤 공백 없음). VM에서 `python json.load`로 본 예쁘게 출력된 JSON을 보고 `"tag_name": "` (공백 포함)으로 파싱했다가 CheckForUpdate가 실패함. JSON 파싱은 콜론 뒤 공백을 건너뛰고 따옴표를 찾을 것.
 - (2026-12-02) JohnCracker.cpp에 이미 `TrimStr`이 있었는데 같은 익명 네임스페이스에 또 추가해서 C2084 중복 정의 — **새 헬퍼를 넣기 전에 같은 이름이 파일에 이미 있는지 grep으로 확인할 것**. (원본 TrimStr은 파일 뒤쪽에 있었고, 앞쪽에서 쓰는 코드는 앞쪽 정의를 써야 함 — 결국 원본을 앞쪽으로 옮기고 뒤쪽 것을 삭제하는 것으로 해결.)

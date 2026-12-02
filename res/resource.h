@@ -5,6 +5,9 @@
 // Dialogs
 #define IDD_CRACK_PASSWORD          101
 
+// Icons
+#define IDI_PASSBK_ICON             201
+
 // Crack Password Dialog Controls
 #define IDC_CRACK_LBL_TARGET            7001
 #define IDC_CRACK_RADIO_WORDLIST        7002

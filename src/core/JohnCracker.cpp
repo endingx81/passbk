@@ -850,15 +850,30 @@ namespace PassBk
         {
             std::string t = TrimStr(line);
             if (t.empty()) continue;
-            // --show line: <name>:<password>:<uid>:<gid>:<gecos>:<home>:<shell>
+            // john --show prints cracked entries in one of two shapes:
+            //   <name>:<password>                          (e.g. ZIP: "test.zip:dragon")
+            //   <name>:<password>:<uid>:<gid>:<gecos>:...  (passwd-style, e.g. RAR)
+            // The old code required TWO colons, so ZIP entries (one colon) were
+            // skipped and a cracked ZIP password was reported as "not found".
+            // (2026-12-02: user report "found but no password" — verified: john
+            //  1.9.1-ce --show really prints "test.zip:dragon" for pkzip hashes.)
+            // Header/summary lines must be skipped ("Using default input encoding:
+            // UTF-8" has a colon too, and "N password hash(es) cracked, ...").
+            if (t.rfind("Session", 0) == 0 || t.rfind("Loaded", 0) == 0 ||
+                t.rfind("Using", 0) == 0 || t.rfind("Will run", 0) == 0 ||
+                t.rfind("Press", 0) == 0 || t.rfind("Node", 0) == 0 ||
+                t.find("password hash") != std::string::npos)
+                continue;
             size_t first = t.find(':');
             if (first == std::string::npos) continue;
             size_t second = t.find(':', first + 1);
-            if (second == std::string::npos) continue;
-            std::string pw = t.substr(first + 1, second - first - 1);
+            // One colon: the rest of the line is the password.
+            // Two or more: the password is between the first and second colon.
+            std::string pw = (second == std::string::npos)
+                ? t.substr(first + 1)
+                : t.substr(first + 1, second - first - 1);
+            pw = TrimStr(pw);
             if (pw.empty()) continue;
-            // Skip header-ish lines (john prints "0 password hashes cracked" etc.)
-            if (t.rfind("Session", 0) == 0) continue;
             std::lock_guard<std::mutex> lk(m_statusMutex);
             m_status.found = true;
             m_status.foundPassword = pw;

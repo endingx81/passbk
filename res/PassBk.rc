@@ -4,6 +4,9 @@
 
 #pragma code_page(65001) // UTF-8
 
+// 0. Program Icon (v1.1.2 — exe/창 아이콘)
+IDI_PASSBK_ICON ICON "res\PassBk.ico"
+
 // 1. Main Window (Crack Password Dialog)
 IDD_CRACK_PASSWORD DIALOGEX 0, 0, 420, 320
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
@@ -59,8 +62,8 @@ END
 
 // Version Info
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,1,1,0
-PRODUCTVERSION  1,1,1,0
+FILEVERSION     1,1,2,0
+PRODUCTVERSION  1,1,2,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
 FILEFLAGS       VS_FF_DEBUG
@@ -77,12 +80,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "ai-open.kr"
             VALUE "FileDescription",  "PassBk Password Recovery"
-            VALUE "FileVersion",      "1.1.1.0"
+            VALUE "FileVersion",      "1.1.2.0"
             VALUE "InternalName",     "PassBk"
             VALUE "LegalCopyright",   "Copyright (C) 2026 ai-open.kr. All rights reserved."
             VALUE "OriginalFilename", "PassBk.exe"
             VALUE "ProductName",      "PassBk"
-            VALUE "ProductVersion",   "1.1.1.0"
+            VALUE "ProductVersion",   "1.1.2.0"
         END
     END
     BLOCK "VarFileInfo"

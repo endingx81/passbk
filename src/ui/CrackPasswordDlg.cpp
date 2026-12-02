@@ -159,6 +159,13 @@ namespace PassBk
 
     void CrackPasswordDlg::OnInit()
     {
+        // 프로그램 아이콘: 창 제목 표시줄/작업 표시줄/Alt+Tab에 표시한다. (v1.1.2)
+        HICON hIconBig = (HICON)LoadImageW(GetModuleHandleW(NULL),
+            MAKEINTRESOURCEW(IDI_PASSBK_ICON), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
+        if (hIconBig) SendMessageW(m_hDlg, WM_SETICON, ICON_BIG, (LPARAM)hIconBig);
+        HICON hIconSmall = (HICON)LoadImageW(GetModuleHandleW(NULL),
+            MAKEINTRESOURCEW(IDI_PASSBK_ICON), IMAGE_ICON, 16, 16, 0);
+        if (hIconSmall) SendMessageW(m_hDlg, WM_SETICON, ICON_SMALL, (LPARAM)hIconSmall);
         SetWindowTextW(GetDlgItem(m_hDlg, IDC_CRACK_LBL_TARGET), m_archivePath.c_str());
         CheckDlgButton(m_hDlg, IDC_CRACK_RADIO_WORDLIST, BST_CHECKED);
         CheckDlgButton(m_hDlg, IDC_CRACK_CHK_DIGITS, BST_CHECKED);
@@ -265,6 +272,14 @@ namespace PassBk
         }
         case IDC_CRACK_RADIO_WORDLIST:
         case IDC_CRACK_RADIO_BRUTE:
+            // 라디오 자동 전환에만 의존하지 않고 체크 상태를 직접 맞춘다.
+            // (무차별 대입을 눌러도 옵션 활성화가 안 되던 보고 — 2026-12-02.
+            //  코드는 정상으로 보였으나, 자동 전환이 안 먹히는 경우에도
+            //  UpdateModeControls가 올바른 모드를 보게 보장한다.)
+            CheckDlgButton(m_hDlg, IDC_CRACK_RADIO_WORDLIST,
+                id == IDC_CRACK_RADIO_WORDLIST ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(m_hDlg, IDC_CRACK_RADIO_BRUTE,
+                id == IDC_CRACK_RADIO_BRUTE ? BST_CHECKED : BST_UNCHECKED);
             UpdateModeControls();
             RefreshWordlistCombo();
             break;
