@@ -88,6 +88,17 @@ namespace PassBk
             std::wstring& outNewPath, std::wstring& outError,
             int& outRemovedCount);
 
+        // Decrypt an encrypted Office file with its (already found) open
+        // password and write the unlocked copy to "<stem>_암호해제.<ext>"
+        // next to the original. Supports .xlsx Agile (Office 2010+, MS-OFFCRYPTO
+        // Agile) and .xlsx Office 2007 (CryptoAPI standard) encryption, using
+        // Windows BCrypt (SHA/AES) -- no Python, no Excel needed. Legacy .xls
+        // (RC4) is NOT supported: decrypting it would require rewriting the
+        // OLE compound file. Returns false with outError explaining why.
+        static bool DecryptOfficeFile(const std::wstring& filePath,
+            const std::string& password, std::wstring& outNewPath,
+            std::wstring& outError);
+
         JohnCracker();
         ~JohnCracker();
 

@@ -41,6 +41,8 @@ namespace PassBk
         void RefreshWordlistCombo();
         void UpdateModeControls();
         void UpdateUnprotectButton(); // enabled only for .xlsx files
+        void UpdateResultButtons(); // extract (archive) vs unlock (Excel)
+        bool IsExcelFile() const; // .xlsx / .xls by extension
         void UpdateStatusUI();
         void SetStatusText(const std::wstring& text);
         void StartDownload(int which); // 0 = Cyclone, 1 = RockYou, 2 = JtR update
@@ -78,6 +80,7 @@ namespace PassBk
         std::vector<std::wstring> m_wordlistPaths;
         bool m_hashReady = false;
         bool m_cracking = false;
+        bool m_found = false; // a password was found for the current file
 
         std::thread m_downloadThread;
         std::thread m_setupThread;

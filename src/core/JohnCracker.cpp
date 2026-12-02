@@ -13,6 +13,8 @@
 #include "SevenZipHelper.h"
 #include <objbase.h>
 #pragma comment(lib, "ole32.lib")
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 
 namespace PassBk
 {
@@ -618,7 +620,8 @@ namespace PassBk
         // Read an OLE stream by name via Windows structured storage.
         // Returns false when the storage/stream cannot be opened.
         bool ReadOleStream(IStorage* st, const wchar_t* name,
-            std::vector<unsigned char>& out)
+            std::vector<unsigned char>& out,
+            size_t maxBytes = (size_t)16 * 1024 * 1024)
         {
             IStream* s = NULL;
             HRESULT hr = st->OpenStream(name, NULL,
@@ -626,7 +629,7 @@ namespace PassBk
             if (FAILED(hr) || !s) return false;
             STATSTG stg = {};
             if (FAILED(s->Stat(&stg, STATFLAG_NONAME)) ||
-                stg.cbSize.QuadPart == 0 || stg.cbSize.QuadPart > (ULONGLONG)16 * 1024 * 1024)
+                stg.cbSize.QuadPart == 0 || stg.cbSize.QuadPart > (ULONGLONG)maxBytes)
             {
                 s->Release();
                 return false;
@@ -801,6 +804,635 @@ namespace PassBk
 
     }
 
+    // ---- Office decryption (v1.3.5) ----
+    // Decrypt an encrypted .xlsx with its (found) open password, using
+    // Windows BCrypt (SHA/AES). Algorithms ported from msoffcrypto
+    // (MS-OFFCRYPTO Agile + ECMA-376 Standard). No Python, no Excel.
+
+    namespace
+    {
+    uint32_t RotR32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+    uint32_t RotL32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+    uint64_t RotR64(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
+
+    std::vector<unsigned char> Sha1(const unsigned char* data, size_t len)
+    {
+        uint32_t h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE,
+                 h3 = 0x10325476, h4 = 0xC3D2E1F0;
+        // Pad: append 0x80, zeros, then 64-bit BE bit length.
+        std::vector<unsigned char> msg(data, data + len);
+        uint64_t bits = (uint64_t)len * 8;
+        msg.push_back(0x80);
+        while (msg.size() % 64 != 56) msg.push_back(0);
+        for (int i = 7; i >= 0; --i) msg.push_back((unsigned char)((bits >> (8 * i)) & 0xFF));
+        for (size_t off = 0; off < msg.size(); off += 64)
+        {
+            uint32_t w[80];
+            for (int i = 0; i < 16; ++i)
+                w[i] = ((uint32_t)msg[off + 4 * i] << 24) | ((uint32_t)msg[off + 4 * i + 1] << 16) |
+                       ((uint32_t)msg[off + 4 * i + 2] << 8) | (uint32_t)msg[off + 4 * i + 3];
+            for (int i = 16; i < 80; ++i)
+                w[i] = RotL32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+            uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+            for (int i = 0; i < 80; ++i)
+            {
+                uint32_t f, k;
+                if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999; }
+                else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+                else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+                else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+                uint32_t tmp = RotL32(a, 5) + f + e + k + w[i];
+                e = d; d = c; c = RotL32(b, 30); b = a; a = tmp;
+            }
+            h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+        }
+        std::vector<unsigned char> out(20);
+        uint32_t hs[5] = { h0, h1, h2, h3, h4 };
+        for (int i = 0; i < 5; ++i)
+            for (int j = 0; j < 4; ++j)
+                out[4 * i + j] = (unsigned char)((hs[i] >> (24 - 8 * j)) & 0xFF);
+        return out;
+    }
+
+    std::vector<unsigned char> Sha256Impl(const unsigned char* data, size_t len,
+        const uint32_t* hInit)
+    {
+        static const uint32_t K[64] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+        uint32_t h[8];
+        memcpy(h, hInit, sizeof(h));
+        std::vector<unsigned char> msg(data, data + len);
+        uint64_t bits = (uint64_t)len * 8;
+        msg.push_back(0x80);
+        while (msg.size() % 64 != 56) msg.push_back(0);
+        for (int i = 7; i >= 0; --i) msg.push_back((unsigned char)((bits >> (8 * i)) & 0xFF));
+        for (size_t off = 0; off < msg.size(); off += 64)
+        {
+            uint32_t w[64];
+            for (int i = 0; i < 16; ++i)
+                w[i] = ((uint32_t)msg[off + 4 * i] << 24) | ((uint32_t)msg[off + 4 * i + 1] << 16) |
+                       ((uint32_t)msg[off + 4 * i + 2] << 8) | (uint32_t)msg[off + 4 * i + 3];
+            for (int i = 16; i < 64; ++i)
+            {
+                uint32_t s0 = RotR32(w[i - 15], 7) ^ RotR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+                uint32_t s1 = RotR32(w[i - 2], 17) ^ RotR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+            }
+            uint32_t a = h[0], b = h[1], c = h[2], d = h[3],
+                     e = h[4], f = h[5], g = h[6], hh = h[7];
+            for (int i = 0; i < 64; ++i)
+            {
+                uint32_t S1 = RotR32(e, 6) ^ RotR32(e, 11) ^ RotR32(e, 25);
+                uint32_t ch = (e & f) ^ ((~e) & g);
+                uint32_t t1 = hh + S1 + ch + K[i] + w[i];
+                uint32_t S0 = RotR32(a, 2) ^ RotR32(a, 13) ^ RotR32(a, 22);
+                uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+                uint32_t t2 = S0 + maj;
+                hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+            }
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+            h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+        }
+        std::vector<unsigned char> out(32);
+        for (int i = 0; i < 8; ++i)
+            for (int j = 0; j < 4; ++j)
+                out[4 * i + j] = (unsigned char)((h[i] >> (24 - 8 * j)) & 0xFF);
+        return out;
+    }
+
+    std::vector<unsigned char> Sha256(const unsigned char* data, size_t len)
+    {
+        static const uint32_t H[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+            0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+        return Sha256Impl(data, len, H);
+    }
+
+    std::vector<unsigned char> Sha512Impl(const unsigned char* data, size_t len,
+        const uint64_t* hInit, size_t outLen)
+    {
+        static const uint64_t K[80] = {
+            0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
+            0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+            0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+            0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+            0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
+            0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+            0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
+            0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+            0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+            0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+            0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
+            0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+            0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
+            0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+            0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+            0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+            0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
+            0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+            0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
+            0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL };
+        uint64_t h[8];
+        memcpy(h, hInit, sizeof(h));
+        std::vector<unsigned char> msg(data, data + len);
+        uint64_t bits = (uint64_t)len * 8;
+        msg.push_back(0x80);
+        while (msg.size() % 128 != 112) msg.push_back(0);
+        // 128-bit big-endian bit length. The length is a 64-bit value, so
+        // the high 64 bits are always zero. (NOTE: shifting a uint64_t by
+        // >= 64 is undefined behavior -- the original code wrote the length
+        // with a single 16-byte loop and corrupted it for any non-empty
+        // input; SHA512("") only passed by accident because bits == 0.)
+        for (int i = 0; i < 8; ++i) msg.push_back(0);
+        for (int i = 7; i >= 0; --i) msg.push_back((unsigned char)((bits >> (8 * i)) & 0xFF));
+        for (size_t off = 0; off < msg.size(); off += 128)
+        {
+            uint64_t w[80];
+            for (int i = 0; i < 16; ++i)
+            {
+                uint64_t v = 0;
+                for (int j = 0; j < 8; ++j) v = (v << 8) | msg[off + 8 * i + j];
+                w[i] = v;
+            }
+            for (int i = 16; i < 80; ++i)
+            {
+                uint64_t s0 = RotR64(w[i - 15], 1) ^ RotR64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+                uint64_t s1 = RotR64(w[i - 2], 19) ^ RotR64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+                w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+            }
+            uint64_t a = h[0], b = h[1], c = h[2], d = h[3],
+                     e = h[4], f = h[5], g = h[6], hh = h[7];
+            for (int i = 0; i < 80; ++i)
+            {
+                uint64_t S1 = RotR64(e, 14) ^ RotR64(e, 18) ^ RotR64(e, 41);
+                uint64_t ch = (e & f) ^ ((~e) & g);
+                uint64_t t1 = hh + S1 + ch + K[i] + w[i];
+                uint64_t S0 = RotR64(a, 28) ^ RotR64(a, 34) ^ RotR64(a, 39);
+                uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+                uint64_t t2 = S0 + maj;
+                hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+            }
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+            h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+        }
+        std::vector<unsigned char> out(outLen);
+        for (size_t i = 0; i < outLen / 8; ++i)
+            for (int j = 0; j < 8; ++j)
+                out[8 * i + j] = (unsigned char)((h[i] >> (56 - 8 * j)) & 0xFF);
+        return out;
+    }
+
+    std::vector<unsigned char> Sha512(const unsigned char* data, size_t len)
+    {
+        static const uint64_t H[8] = { 0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL,
+            0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL, 0x510e527fade682d1ULL,
+            0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL };
+        return Sha512Impl(data, len, H, 64);
+    }
+
+    std::vector<unsigned char> Sha384(const unsigned char* data, size_t len)
+    {
+        static const uint64_t H[8] = { 0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL,
+            0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL, 0x67332667ffc00b31ULL,
+            0x8eb44a8768581511ULL, 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL };
+        return Sha512Impl(data, len, H, 48);
+    }
+
+        // Pure SHA dispatch. Returns false for an unknown algorithm name.
+        // (v1.3.5 fix: BCrypt creates/destroys a hash object per call, and
+        // 100000 spin iterations through BCrypt took ~300s. These run the
+        // same iterations in ~0.1s. Verified against FIPS 180-4 vectors.)
+        bool HashWithAlg(const std::string& hashAlg,
+            const unsigned char* data, size_t len,
+            std::vector<unsigned char>& out)
+        {
+            if (hashAlg == "SHA1") { out = Sha1(data, len); return true; }
+            if (hashAlg == "SHA256") { out = Sha256(data, len); return true; }
+            if (hashAlg == "SHA384") { out = Sha384(data, len); return true; }
+            if (hashAlg == "SHA512") { out = Sha512(data, len); return true; }
+            return false;
+        }
+
+        size_t HashDigestSize(const std::string& hashAlg)
+        {
+            if (hashAlg == "SHA1") return 20;
+            if (hashAlg == "SHA256") return 32;
+            if (hashAlg == "SHA384") return 48;
+            if (hashAlg == "SHA512") return 64;
+            return 0;
+        }
+
+        // AES decrypt with BCrypt. mode is BCRYPT_CHAIN_MODE_CBC or
+        // BCRYPT_CHAIN_MODE_ECB. Data must be a multiple of the 16-byte
+        // block size; no padding is applied (Office data is block-aligned).
+        bool AesDecrypt(const wchar_t* mode,
+            const unsigned char* key, size_t keyLen,
+            const unsigned char* iv, const unsigned char* data, size_t len,
+            std::vector<unsigned char>& out)
+        {
+            if (len == 0 || len % 16 != 0) return false;
+            BCRYPT_ALG_HANDLE hAlg = NULL;
+            BCRYPT_KEY_HANDLE hKey = NULL;
+            if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM,
+                    NULL, 0) != 0)
+                return false;
+            bool ok = false;
+            ULONG modeLen = (ULONG)(wcslen(mode) + 1) * sizeof(wchar_t);
+            if (BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, (PUCHAR)mode,
+                    modeLen, 0) == 0 &&
+                BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0,
+                    (PUCHAR)key, (ULONG)keyLen, 0) == 0)
+            {
+                out.resize(len);
+                ULONG done = 0;
+                // BCryptDecrypt updates the IV buffer, so pass a copy.
+                unsigned char ivCopy[16] = {};
+                if (iv) memcpy(ivCopy, iv, 16);
+                ok = BCryptDecrypt(hKey, (PUCHAR)data, (ULONG)len, NULL,
+                    iv ? ivCopy : NULL, iv ? 16 : 0,
+                    out.data(), (ULONG)out.size(), &done, 0) == 0 &&
+                    done == len;
+            }
+            if (hKey) BCryptDestroyKey(hKey);
+            BCryptCloseAlgorithmProvider(hAlg, 0);
+            return ok;
+        }
+
+        bool AesCbcDecrypt(const unsigned char* key, size_t keyLen,
+            const unsigned char* iv, const unsigned char* data, size_t len,
+            std::vector<unsigned char>& out)
+        {
+            return AesDecrypt(BCRYPT_CHAIN_MODE_CBC, key, keyLen, iv,
+                data, len, out);
+        }
+
+        bool AesEcbDecrypt(const unsigned char* key, size_t keyLen,
+            const unsigned char* data, size_t len,
+            std::vector<unsigned char>& out)
+        {
+            return AesDecrypt(BCRYPT_CHAIN_MODE_ECB, key, keyLen, NULL,
+                data, len, out);
+        }
+
+        // UTF-8 std::string -> UTF-16LE bytes (no trailing NUL). Falls back
+        // to the system ANSI page (CP949) for bytes that are not valid
+        // UTF-8, mirroring the dialog's Utf8ToWide.
+        std::vector<unsigned char> Utf8ToUtf16LE(const std::string& s)
+        {
+            if (s.empty()) return {};
+            int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, NULL, 0);
+            std::wstring w;
+            if (n > 0)
+            {
+                w.resize((size_t)n - 1);
+                MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+            }
+            else
+            {
+                n = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, NULL, 0);
+                if (n <= 0) return {};
+                w.resize((size_t)n - 1);
+                MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, w.data(), n);
+            }
+            std::vector<unsigned char> out(w.size() * 2);
+            memcpy(out.data(), w.data(), out.size());
+            return out;
+        }
+
+        void AppendU32LE(std::vector<unsigned char>& v, uint32_t x)
+        {
+            v.push_back((unsigned char)(x & 0xFF));
+            v.push_back((unsigned char)((x >> 8) & 0xFF));
+            v.push_back((unsigned char)((x >> 16) & 0xFF));
+            v.push_back((unsigned char)((x >> 24) & 0xFF));
+        }
+
+        // Agile password hash: h = H(salt + password); then spinCount times
+        // h = H(LE32(i) + h).
+        bool AgileIteratedHash(const std::string& hashAlg,
+            const std::vector<unsigned char>& salt,
+            const std::vector<unsigned char>& pwUtf16, uint32_t spin,
+            std::vector<unsigned char>& out)
+        {
+            std::vector<unsigned char> buf;
+            buf.reserve(salt.size() + pwUtf16.size());
+            buf.insert(buf.end(), salt.begin(), salt.end());
+            buf.insert(buf.end(), pwUtf16.begin(), pwUtf16.end());
+            bool ok = HashWithAlg(hashAlg, buf.data(), buf.size(), out);
+            std::vector<unsigned char> iter;
+            for (uint32_t i = 0; i < spin && ok; ++i)
+            {
+                iter.clear();
+                AppendU32LE(iter, i);
+                iter.insert(iter.end(), out.begin(), out.end());
+                ok = HashWithAlg(hashAlg, iter.data(), iter.size(), out);
+            }
+            return ok;
+        }
+
+        // Finish the password-based key derivation: H(h + blockKey),
+        // truncated to keyBits/8 bytes.
+        std::vector<unsigned char> DeriveEncKey(const std::string& hashAlg,
+            const std::vector<unsigned char>& h,
+            const unsigned char* blkKey, int keyBits)
+        {
+            std::vector<unsigned char> in = h;
+            in.insert(in.end(), blkKey, blkKey + 8);
+            std::vector<unsigned char> out;
+            if (!HashWithAlg(hashAlg, in.data(), in.size(), out)) return {};
+            size_t keyLen = (size_t)keyBits / 8;
+            if (out.size() < keyLen) return {};
+            out.resize(keyLen);
+            return out;
+        }
+
+        struct AgileParams
+        {
+            std::string hashAlg;        // encryptedKey hashAlgorithm
+            std::string keyDataHashAlg; // keyData hashAlgorithm
+            uint32_t spinCount = 0;
+            int keyBits = 0;
+            std::vector<unsigned char> encKeySalt;  // encryptedKey salt
+            std::vector<unsigned char> keyDataSalt; // keyData salt
+            std::vector<unsigned char> encVerIn;    // encryptedVerifierHashInput
+            std::vector<unsigned char> encVerHash;  // encryptedVerifierHashValue
+            std::vector<unsigned char> encKeyValue; // encryptedKeyValue
+        };
+
+        bool ParseAgileParams(const std::string& xml, AgileParams& p)
+        {
+            // <keyData ... /> comes first in the XML.
+            size_t kd = xml.find("<keyData");
+            if (kd == std::string::npos) return false;
+            std::string kdSaltB64, kdHashAlg;
+            if (!XmlAttr(xml, kd, "saltValue", kdSaltB64)) return false;
+            if (!XmlAttr(xml, kd, "hashAlgorithm", kdHashAlg)) return false;
+            p.keyDataSalt = Base64Decode(kdSaltB64);
+            p.keyDataHashAlg = kdHashAlg;
+            // <p:encryptedKey ... /> inside <keyEncryptors>. The first
+            // "encryptedKey" in the document is that element (the wrapper
+            // is "keyEncryptor", which does not contain the substring).
+            size_t ek = xml.find("encryptedKey");
+            if (ek == std::string::npos) return false;
+            if (xml.find("spinCount", ek) == std::string::npos) return false;
+            std::string spin, keyBitsS, hashAlg, saltB64, verInB64,
+                verHashB64, keyValB64;
+            if (!XmlAttr(xml, ek, "spinCount", spin)) return false;
+            if (!XmlAttr(xml, ek, "keyBits", keyBitsS)) return false;
+            if (!XmlAttr(xml, ek, "hashAlgorithm", hashAlg)) return false;
+            if (!XmlAttr(xml, ek, "saltValue", saltB64)) return false;
+            if (!XmlAttr(xml, ek, "encryptedVerifierHashInput", verInB64))
+                return false;
+            if (!XmlAttr(xml, ek, "encryptedVerifierHashValue", verHashB64))
+                return false;
+            if (!XmlAttr(xml, ek, "encryptedKeyValue", keyValB64))
+                return false;
+            p.spinCount = (uint32_t)atoi(spin.c_str());
+            p.keyBits = atoi(keyBitsS.c_str());
+            p.hashAlg = hashAlg;
+            p.encKeySalt = Base64Decode(saltB64);
+            p.encVerIn = Base64Decode(verInB64);
+            p.encVerHash = Base64Decode(verHashB64);
+            p.encKeyValue = Base64Decode(keyValB64);
+            if (p.encKeySalt.empty() || p.encVerIn.empty() ||
+                p.encVerHash.empty() || p.encKeyValue.empty())
+                return false;
+            if (p.keyBits != 128 && p.keyBits != 192 && p.keyBits != 256)
+                return false;
+            if (HashDigestSize(p.hashAlg) == 0 ||
+                HashDigestSize(p.keyDataHashAlg) == 0)
+                return false;
+            return true;
+        }
+
+        // Derive the Agile data (secret) key from the password. Verifies
+        // the password against the encrypted verifier first; returns false
+        // when the password is wrong.
+        bool AgileSecretKey(const AgileParams& p,
+            const std::vector<unsigned char>& pwUtf16,
+            std::vector<unsigned char>& secretKey)
+        {
+            static const unsigned char blkKeyEncKey[8] =
+                { 0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6 };
+            static const unsigned char blkKeyVerIn[8] =
+                { 0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79 };
+            static const unsigned char blkKeyVerHash[8] =
+                { 0xD7, 0xAA, 0x0F, 0x6D, 0x30, 0x61, 0x34, 0x4E };
+            std::vector<unsigned char> h;
+            if (!AgileIteratedHash(p.hashAlg, p.encKeySalt, pwUtf16,
+                    p.spinCount, h))
+                return false;
+            std::vector<unsigned char> key1 =
+                DeriveEncKey(p.hashAlg, h, blkKeyVerIn, p.keyBits);
+            std::vector<unsigned char> key2 =
+                DeriveEncKey(p.hashAlg, h, blkKeyVerHash, p.keyBits);
+            if (key1.empty() || key2.empty()) return false;
+            std::vector<unsigned char> verIn, verHash;
+            if (!AesCbcDecrypt(key1.data(), key1.size(),
+                    p.encKeySalt.data(), p.encVerIn.data(),
+                    p.encVerIn.size(), verIn))
+                return false;
+            if (!AesCbcDecrypt(key2.data(), key2.size(),
+                    p.encKeySalt.data(), p.encVerHash.data(),
+                    p.encVerHash.size(), verHash))
+                return false;
+            std::vector<unsigned char> actual;
+            if (!HashWithAlg(p.hashAlg, verIn.data(), verIn.size(), actual))
+                return false;
+            size_t hs = HashDigestSize(p.hashAlg);
+            if (actual.size() != hs || verHash.size() < hs) return false;
+            if (memcmp(actual.data(), verHash.data(), hs) != 0)
+                return false; // wrong password
+            std::vector<unsigned char> key3 =
+                DeriveEncKey(p.hashAlg, h, blkKeyEncKey, p.keyBits);
+            if (key3.empty()) return false;
+            std::vector<unsigned char> sk;
+            if (!AesCbcDecrypt(key3.data(), key3.size(),
+                    p.encKeySalt.data(), p.encKeyValue.data(),
+                    p.encKeyValue.size(), sk))
+                return false;
+            size_t keyLen = (size_t)p.keyBits / 8;
+            if (sk.size() < keyLen) return false;
+            secretKey.assign(sk.begin(), sk.begin() + keyLen);
+            return true;
+        }
+
+        // Decrypt the Agile EncryptedPackage stream: 8-byte LE total size,
+        // then 4096-byte segments, each AES-CBC with
+        // IV = H(keyDataSalt + LE32(segmentIndex))[:16].
+        bool AgileDecryptPackage(const AgileParams& p,
+            const std::vector<unsigned char>& secretKey,
+            const std::vector<unsigned char>& pkg,
+            std::vector<unsigned char>& plain)
+        {
+            if (pkg.size() < 8) return false;
+            uint64_t total = 0;
+            for (int i = 0; i < 8; ++i)
+                total |= (uint64_t)pkg[i] << (8 * i);
+            if (total == 0 || total > (uint64_t)512 * 1024 * 1024)
+                return false;
+            plain.clear();
+            size_t off = 8;
+            uint32_t seg = 0;
+            while (off < pkg.size() && plain.size() < total)
+            {
+                size_t chunk = std::min<size_t>(4096, pkg.size() - off);
+                if (chunk % 16 != 0) return false;
+                std::vector<unsigned char> ivIn = p.keyDataSalt;
+                AppendU32LE(ivIn, seg);
+                std::vector<unsigned char> ivHash;
+                if (!HashWithAlg(p.keyDataHashAlg, ivIn.data(), ivIn.size(), ivHash))
+                    return false;
+                if (ivHash.size() < 16) return false;
+                std::vector<unsigned char> dec;
+                if (!AesCbcDecrypt(secretKey.data(), secretKey.size(),
+                        ivHash.data(), pkg.data() + off, chunk, dec))
+                    return false;
+                plain.insert(plain.end(), dec.begin(), dec.end());
+                off += chunk;
+                ++seg;
+            }
+            if (plain.size() < total) return false;
+            plain.resize((size_t)total);
+            return true;
+        }
+
+        struct StdParams
+        {
+            uint32_t algId = 0;
+            uint32_t algIdHash = 0;
+            uint32_t keySize = 0; // bits
+            uint32_t providerType = 0;
+            std::vector<unsigned char> salt;     // 16 bytes
+            std::vector<unsigned char> verifier; // 16 bytes
+            std::vector<unsigned char> verHash;  // 32 bytes (AES)
+        };
+
+        // Parse the Office 2007 CryptoAPI binary header (payload after the
+        // 8-byte version header). Field order mirrors Build2007Hash.
+        bool ParseStdParams(const unsigned char* p, size_t len, StdParams& sp)
+        {
+            if (len < 4) return false;
+            uint32_t headerLength = ReadU32(p);
+            size_t pos = 4;
+            if (len < pos + 32) return false;
+            // fields: flags, sizeExtra, algId, algIdHash, keySize,
+            // providerType, reserved, reserved.
+            sp.algId = ReadU32(p + 12);
+            sp.algIdHash = ReadU32(p + 16);
+            sp.keySize = ReadU32(p + 20);
+            sp.providerType = ReadU32(p + 24);
+            if (headerLength < 32) return false;
+            size_t cspLen = (size_t)headerLength - 32;
+            pos += 32;
+            if (len < pos + cspLen + 4 + 16 + 16 + 4) return false;
+            pos += cspLen;
+            uint32_t saltSize = ReadU32(p + pos); pos += 4;
+            if (saltSize != 16) return false;
+            if (len < pos + saltSize + 16 + 4) return false;
+            sp.salt.assign(p + pos, p + pos + saltSize); pos += saltSize;
+            sp.verifier.assign(p + pos, p + pos + 16); pos += 16;
+            uint32_t vhSize = ReadU32(p + pos); pos += 4;
+            if (len < pos + vhSize) return false;
+            sp.verHash.assign(p + pos, p + pos + vhSize);
+            return true;
+        }
+
+        // Office 2007 key derivation (MS-OFFCRYPTO 2.3.4.5): SHA1 with
+        // 50000 iterations, then an HMAC-style derivation. Verifies the
+        // password against the encrypted verifier; false = wrong password.
+        bool StdSecretKey(const StdParams& sp,
+            const std::vector<unsigned char>& pwUtf16,
+            std::vector<unsigned char>& key)
+        {
+            std::vector<unsigned char> h;
+            {
+                std::vector<unsigned char> in = sp.salt;
+                in.insert(in.end(), pwUtf16.begin(), pwUtf16.end());
+                if (!HashWithAlg("SHA1", in.data(), in.size(), h))
+                    return false;
+            }
+            bool ok = true;
+            for (uint32_t i = 0; i < 50000 && ok; ++i)
+            {
+                std::vector<unsigned char> in;
+                AppendU32LE(in, i);
+                in.insert(in.end(), h.begin(), h.end());
+                ok = HashWithAlg("SHA1", in.data(), in.size(), h);
+            }
+            if (!ok) return false;
+            std::vector<unsigned char> hfIn = h;
+            hfIn.push_back(0); hfIn.push_back(0);
+            hfIn.push_back(0); hfIn.push_back(0);
+            std::vector<unsigned char> hfinal;
+            if (!HashWithAlg("SHA1", hfIn.data(), hfIn.size(), hfinal))
+                return false;
+            unsigned char buf1[64], buf2[64];
+            memset(buf1, 0x36, 64);
+            memset(buf2, 0x5c, 64);
+            for (size_t i = 0; i < hfinal.size() && i < 64; ++i)
+            {
+                buf1[i] ^= hfinal[i];
+                buf2[i] ^= hfinal[i];
+            }
+            std::vector<unsigned char> x1, x2;
+            if (!HashWithAlg("SHA1", buf1, 64, x1))
+                return false;
+            if (!HashWithAlg("SHA1", buf2, 64, x2))
+                return false;
+            std::vector<unsigned char> kd = x1;
+            kd.insert(kd.end(), x2.begin(), x2.end());
+            size_t keyLen = (size_t)sp.keySize / 8;
+            if (kd.size() < keyLen || keyLen == 0) return false;
+            kd.resize(keyLen);
+            // Verify: AES-ECB decrypt the verifier, SHA1 it, compare with
+            // the first 20 bytes of the decrypted verifier hash.
+            std::vector<unsigned char> ver, verHashDec;
+            if (!AesEcbDecrypt(kd.data(), kd.size(),
+                    sp.verifier.data(), sp.verifier.size(), ver))
+                return false;
+            if (sp.verHash.size() % 16 != 0 ||
+                !AesEcbDecrypt(kd.data(), kd.size(),
+                    sp.verHash.data(), sp.verHash.size(), verHashDec))
+                return false;
+            std::vector<unsigned char> vh;
+            if (!HashWithAlg("SHA1", ver.data(), ver.size(), vh))
+                return false;
+            if (vh.size() != 20 || verHashDec.size() < 20) return false;
+            if (memcmp(vh.data(), verHashDec.data(), 20) != 0)
+                return false; // wrong password
+            key = kd;
+            return true;
+        }
+
+        // Decrypt the 2007 EncryptedPackage stream: 4-byte LE total size,
+        // 4 reserved bytes, then the whole payload AES-ECB encrypted.
+        bool StdDecryptPackage(const std::vector<unsigned char>& key,
+            const std::vector<unsigned char>& pkg,
+            std::vector<unsigned char>& plain)
+        {
+            if (pkg.size() < 8) return false;
+            uint32_t total = ReadU32(pkg.data());
+            if (total == 0 || total > (uint32_t)512 * 1024 * 1024)
+                return false;
+            std::vector<unsigned char> ct(pkg.begin() + 8, pkg.end());
+            if (ct.empty() || ct.size() % 16 != 0) return false;
+            std::vector<unsigned char> dec;
+            if (!AesEcbDecrypt(key.data(), key.size(),
+                    ct.data(), ct.size(), dec))
+                return false;
+            if (dec.size() < total) return false;
+            dec.resize(total);
+            plain = dec;
+            return true;
+        }
+    }
     bool JohnCracker::RemoveXlsxProtection(const std::wstring& xlsxPath,
         std::wstring& outNewPath, std::wstring& outError, int& outRemovedCount)
     {
@@ -901,6 +1533,127 @@ namespace PassBk
         }
         outNewPath = newPath;
         outRemovedCount = removed;
+        return true;
+    }
+
+    bool JohnCracker::DecryptOfficeFile(const std::wstring& filePath,
+        const std::string& password, std::wstring& outNewPath,
+        std::wstring& outError)
+    {
+        outNewPath.clear();
+        if (LowerExt(filePath) != L".xlsx")
+        {
+            outError = L"구형 .xls 파일은 암호 해제를 지원하지 않습니다. .xlsx 파일만 가능합니다.";
+            return false;
+        }
+        // Output: "<stem>_암호해제.xlsx" next to the original.
+        size_t dot = filePath.find_last_of(L'.');
+        std::wstring stem = (dot == std::wstring::npos)
+            ? filePath : filePath.substr(0, dot);
+        std::wstring newPath = stem + L"_암호해제.xlsx";
+        // Office derives the key from the password as UTF-16LE bytes.
+        std::vector<unsigned char> pwUtf16 = Utf8ToUtf16LE(password);
+        if (pwUtf16.empty())
+        {
+            outError = L"암호를 읽을 수 없습니다.";
+            return false;
+        }
+        HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        bool coInit = SUCCEEDED(hr);
+        IStorage* st = NULL;
+        hr = StgOpenStorage(filePath.c_str(), NULL,
+            STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &st);
+        if (FAILED(hr) || !st)
+        {
+            if (coInit) CoUninitialize();
+            outError = L"Office 파일을 열 수 없습니다. 암호가 걸려 있지 않거나 OLE 형식이 아닙니다.";
+            return false;
+        }
+        std::vector<unsigned char> enc, pkg;
+        bool ok = false;
+        std::vector<unsigned char> plain;
+        if (ReadOleStream(st, L"EncryptionInfo", enc) && enc.size() >= 8 &&
+            ReadOleStream(st, L"EncryptedPackage", pkg,
+                (size_t)512 * 1024 * 1024))
+        {
+            uint16_t major = ReadU16(enc.data());
+            uint16_t minor = ReadU16(enc.data() + 2);
+            uint32_t flags = ReadU32(enc.data() + 4);
+            if (flags == 16)
+            {
+                outError = L"외부 암호화 공급자를 사용하는 Office 파일은 지원하지 않습니다.";
+            }
+            else if (major == 4 && minor == 4 && flags == 0x40)
+            {
+                // Agile (Office 2010+): XML payload after the 8-byte header.
+                std::string xml((const char*)enc.data() + 8,
+                    enc.size() - 8);
+                AgileParams ap;
+                if (!ParseAgileParams(xml, ap))
+                    outError = L"Office Agile 암호화 정보를 읽을 수 없습니다.";
+                else
+                {
+                    std::vector<unsigned char> secret;
+                    if (!AgileSecretKey(ap, pwUtf16, secret))
+                        outError = L"암호가 맞지 않습니다. (찾은 암호로 복호화할 수 없습니다.)";
+                    else if (!AgileDecryptPackage(ap, secret, pkg, plain))
+                        outError = L"암호화된 내용을 복호화할 수 없습니다.";
+                    else ok = true;
+                }
+            }
+            else if (minor == 2)
+            {
+                // Office 2007 CryptoAPI standard (binary header).
+                StdParams sp;
+                if (!ParseStdParams(enc.data() + 8, enc.size() - 8, sp))
+                    outError = L"Office 2007 암호화 정보를 읽을 수 없습니다.";
+                else if (sp.algId != 0x660E && sp.algId != 0x660F &&
+                    sp.algId != 0x6610)
+                    outError = L"Office 2007 RC4 암호화는 지원하지 않습니다 (AES만 가능).";
+                else
+                {
+                    std::vector<unsigned char> key;
+                    if (!StdSecretKey(sp, pwUtf16, key))
+                        outError = L"암호가 맞지 않습니다. (찾은 암호로 복호화할 수 없습니다.)";
+                    else if (!StdDecryptPackage(key, pkg, plain))
+                        outError = L"암호화된 내용을 복호화할 수 없습니다.";
+                    else ok = true;
+                }
+            }
+            else
+            {
+                outError = L"지원하지 않는 Office 암호화 형식입니다.";
+            }
+        }
+        else
+        {
+            outError = L"암호화 정보를 읽을 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
+        }
+        st->Release();
+        if (coInit) CoUninitialize();
+        if (!ok) return false;
+        // Sanity check: the decrypted payload must be a ZIP (an .xlsx).
+        if (plain.size() < 4 || plain[0] != 'P' || plain[1] != 'K' ||
+            plain[2] != 0x03 || plain[3] != 0x04)
+        {
+            outError = L"복호화 결과가 올바른 엑셀 파일이 아닙니다. 암호가 맞지 않을 수 있습니다.";
+            return false;
+        }
+        std::ofstream f(newPath, std::ios::binary | std::ios::trunc);
+        if (!f.is_open())
+        {
+            outError = L"암호 해제 파일을 만들 수 없습니다: " + newPath;
+            return false;
+        }
+        f.write((const char*)plain.data(), (std::streamsize)plain.size());
+        f.close();
+        if (!f.good())
+        {
+            DeleteFileW(newPath.c_str());
+            outError = L"암호 해제 파일을 쓰는 데 실패했습니다.";
+            return false;
+        }
+        outNewPath = newPath;
         return true;
     }
 

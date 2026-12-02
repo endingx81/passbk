@@ -202,7 +202,7 @@ namespace PassBk
         SetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MINLEN, L"1");
         SetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MAXLEN, L"8");
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), FALSE);
-        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), FALSE);
+        UpdateResultButtons();
         UpdateUnprotectButton();
         if (m_archivePath.empty())
         {
@@ -283,6 +283,36 @@ namespace PassBk
             ext == L".xlsx" && !m_cracking);
     }
 
+    bool CrackPasswordDlg::IsExcelFile() const
+    {
+        std::wstring ext;
+        size_t dot = m_archivePath.find_last_of(L'.');
+        if (dot != std::wstring::npos)
+        {
+            ext = m_archivePath.substr(dot);
+            for (auto& c : ext) c = towlower(c);
+        }
+        return ext == L".xlsx" || ext == L".xls";
+    }
+
+    void CrackPasswordDlg::UpdateResultButtons()
+    {
+        // Result action depends on the file type: archives get
+        // "extract with this password", Excel files get "unlock the
+        // password" (decrypt to an unprotected copy). Only one of the
+        // two buttons is visible at a time, in the same slot.
+        // (v1.3.5: an Excel file must never offer "extract".)
+        bool excel = IsExcelFile();
+        ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
+            excel ? SW_HIDE : SW_SHOW);
+        ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
+            excel ? SW_SHOW : SW_HIDE);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
+            !excel && m_found);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
+            excel && m_found);
+    }
+
     void CrackPasswordDlg::OnCommand(WPARAM wParam)
     {
         int id = LOWORD(wParam);
@@ -309,7 +339,8 @@ namespace PassBk
                 }
                 SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_TARGET, m_archivePath.c_str());
                 SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, L"");
-                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), FALSE);
+                m_found = false;
+                UpdateResultButtons();
                 UpdateUnprotectButton();
                 RefreshWordlistCombo();
                 SetStatusText(L"파일을 선택했습니다. 시작을 누르세요.");
@@ -394,6 +425,9 @@ namespace PassBk
                     break;
                 }
             }
+            SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, L"");
+            m_found = false;
+            UpdateResultButtons();
             EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), FALSE);
             EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), TRUE);
             SetStatusText(L"준비 중...");
@@ -420,6 +454,35 @@ namespace PassBk
                 std::string pw = st.foundPassword;
                 Close();
                 m_onFound(pw);
+            }
+            break;
+        }
+        case IDC_CRACK_BTN_UNLOCK_EXCEL:
+        {
+            // Excel open-password removal (v1.3.5): decrypt the file with
+            // the found password and save "<stem>_암호해제.xlsx".
+            // .xls (legacy RC4) is not supported by DecryptOfficeFile.
+            auto st = ActiveStatus();
+            if (!st.found || !m_found || m_archivePath.empty()) break;
+            std::string pw = st.foundPassword;
+            std::wstring newPath, err;
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL), FALSE);
+            SetStatusText(L"엑셀 암호 해제 중...");
+            bool ok = JohnCracker::DecryptOfficeFile(m_archivePath, pw,
+                newPath, err);
+            UpdateResultButtons();
+            if (ok)
+            {
+                std::wstring msg = L"암호를 해제했습니다:\n" + newPath;
+                SetStatusText(msg);
+                MessageBoxW(m_hDlg, msg.c_str(), L"PassBk - 암호 해제",
+                    MB_OK | MB_ICONINFORMATION);
+            }
+            else
+            {
+                SetStatusText(err);
+                MessageBoxW(m_hDlg, err.c_str(), L"PassBk - 암호 해제",
+                    MB_OK | MB_ICONWARNING);
             }
             break;
         }
@@ -653,7 +716,8 @@ namespace PassBk
             {
                 std::wstring foundW = Utf8ToWide(st.foundPassword);
                 SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, foundW.c_str());
-                EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), TRUE);
+                m_found = true;
+                UpdateResultButtons();
                 SetStatusText(L"암호를 찾았습니다!");
             }
             else if (!st.error.empty())

@@ -196,3 +196,11 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **(v1.3.4) `john.exe`는 런처다.** 9KB짜리 래퍼가 CPU에 맞는 실제 바이너리(`john-avx2-omp.exe`, 8MB)를 자식으로 띄움. `TerminateProcess`로 런처만 죽이면 자식이 고아가 되어 계속 돎. 자식을 띄우는 외부 도구는 Job Object로 트리째 관리할 것 (`TerminateJobObject` + `KILL_ON_JOB_CLOSE`).
 - **(v1.3.4) 고아 프로세스는 Stop/닫기 테스트에서 자식 프로세스까지 확인할 것.** PassBk가 사라졌다고 끝이 아니라 `john-avx2-omp.exe`가 tasklist에 남는지까지 봐야 함.
 - **(v1.3.4) PKZIP 테스트는 hashcat GPU 경로로 간다.** john 고아 테스트를 PKZIP 파일로 하면 john이 아예 안 떠서 "중지 후 john 없음"이 가짜 PASS가 됨. JtR 경로를 강제하려면 RAR/7z 파일로 테스트할 것.
+- **(v1.3.5) BCrypt 해시 호출은 호출마다 해시 객체를 만들고 부순다.** Agile 키 유도 100,000번 반복을 BCryptHashData로 돌리면 ~300초 걸림. 키 유도(SHA1/SHA256/SHA384/SHA512)는 순수 C++ SHA로 하고, BCrypt는 AES(호출 횟수 적음)에만 쓸 것. 손수 짠 SHA는 FIPS 180-4 테스트 벡터로 전부 검증할 것.
+- **(v1.3.5) uint64_t를 64비트 이상 시프트하면 미정의 동작이다.** SHA-512 패딩 길이 루프 `bits >> (8*i)` (i=15..0)는 시프트량이 64를 넘으면 마스크돼서 바이트가 중복됨. SHA512("")는 bits==0이라 우연히 통과. 길이 상위 8바이트는 0으로 명시적으로 쓸 것.
+- **(v1.3.5) msoffcrypto의 OLE writer는 작은 파일을 망가뜨린다.** 암호화된 페이로드가 4096바이트 이하면 EncryptedPackage를 미니 스트림에 쓰는데, 일반 섹터 인덱스를 미니 섹터 인덱스로 써서 EncryptionInfo 데이터를 덮어씀. msoffcrypto로 만든 테스트 xlsx는 페이로드가 4096바이트를 넘게(평문 ~5KB 이상) 만들 것. 작은 파일이 복호화 안 되면 PassBk 버그가 아니라 테스트 파일이 깨진 것 — msoffcrypto 자체도 자기 출력을 못 읽음.
+- **(v1.3.5) IStream::Stat 크기가 실제 스트림보다 클 수 있다.** 디렉토리 크기(1864)대로 한 번에 Read하면 STG_E_READFAULT(0x80030109). 512바이트씩 나눠 읽으면 실제 길이(1472)까지만 읽히고 다음 Read에서 실패. Stat 크기를 맹신하지 말고 청크 단위로 읽을 것.
+- **(v1.3.5) Python raw 문자열(r'...')의 \uXXXX는 유니코드 이스케이프가 아니다.** `r'D:\tmp\test_\uc554...'`는 백슬래시+u+숫자 그대로라서 `os.path.exists`가 항상 False. 한글 경로는 일반 문자열에 실제 한글을 쓸 것.
+- **(v1.3.5) 세션 0에서는 IsWindowVisible()이 모든 창에 False를 반환한다.** 다이얼로그 자체도 안 보이는 것으로 나옴. 표시 여부는 WS_VISIBLE 스타일 비트(`GetWindowLongW(hwnd, GWL_STYLE) & 0x10000000`)로 확인할 것.
+- **(v1.3.5) 모달 MessageBox를 띄우는 버튼 핸들러에는 SendMessageW(BM_CLICK)를 쓰면 안 된다.** 테스트 스크립트가 MessageBox가 닫히길 기다리면서 데드락(437초). 그런 클릭은 PostMessageW로 보낼 것.
+- **(v1.3.5) .xlsx 암호 해제는 Agile + Office 2007 Standard만 지원한다.** 구형 .xls(RC4)는 OLE 구조가 달라서 지원 안 함. `DecryptOfficeFile`은 .xlsx만 받고 .xls는 명확한 오류 메시지를 반환할 것.
