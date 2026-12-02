@@ -10,10 +10,11 @@
 
 namespace PassBk
 {
-    // hashcat (8.1.0) GPU driver for PKZIP (ZipCrypto) archives.
-    // hashcat is downloaded once on first use (GitHub hashcat/hashcat),
-    // never bundled in the Setup. Only used for $pkzip$ hashes; other
-    // formats stay on John the Ripper. hashcat prints REAL live status
+    // hashcat (8.1.0) GPU driver for PKZIP (ZipCrypto) archives and
+    // Office ($office$/$oldoffice$) files. hashcat is downloaded once on
+    // first use (GitHub hashcat/hashcat), never bundled in the Setup. Only
+    // used for $pkzip$ / $office$ hashes; other formats stay on John the
+    // Ripper. hashcat prints REAL live status
     // (Progress / Speed) to its output, unlike john which prints nothing
     // to a pipe, so the current-length display uses the real tried count.
     class HashcatRunner
@@ -35,12 +36,16 @@ namespace PassBk
 
         // Is this a $pkzip$ (ZipCrypto) hash file? (first line prefix)
         static bool IsPkzipHash(const std::wstring& hashFile);
-        // Extract the clean "$pkzip$...$/pkzip$" line (no filename prefix
-        // or trailing JtR fields) into outCleanFile. Returns false on failure.
+        // Is this an Office hash file ($office$ / $oldoffice$)?
+        static bool IsOfficeHash(const std::wstring& hashFile);
+        // Extract the clean hash line (no filename prefix or trailing JtR
+        // fields) into outCleanFile. PKZIP: "$pkzip$...$/pkzip$". Office:
+        // the "$office$..." / "$oldoffice$..." line as-is. False on failure.
         static bool CleanHashForHashcat(const std::wstring& hashFile,
             const std::wstring& outCleanFile, std::wstring& outError);
-        // Run "hashcat --identify" and return the first matching PKZIP mode
-        // (17200/17210/17220/17225). Returns 0 when none matches.
+        // Run "hashcat --identify" and return the first matching mode:
+        // PKZIP 17200/17210/17220/17225, Office 9500/9600/9700/9800.
+        // Returns 0 when none matches.
         static int DetectMode(const std::wstring& cleanHashFile);
 
         HashcatRunner();
@@ -71,7 +76,7 @@ namespace PassBk
 
         std::wstring m_hashFile;
         std::wstring m_cleanHashFile;
-        int m_hashcatMode = 0; // 17200/17210/17220/17225
+        int m_hashcatMode = 0; // PKZIP 17200-17225 / Office 9500-9800
         Mode m_mode = Mode::Wordlist;
         std::wstring m_wordlistPath;
         std::string m_charset;

@@ -439,6 +439,44 @@ namespace PassBk
         return true;
     }
 
+    namespace
+    {
+        // Find a Python interpreter for office2john.py (Excel/Office hash
+        // extraction). Returns the command to run ("python", "py", or a full
+        // path), or empty when no Python is installed. office2john.py is a
+        // .py script (JtR ships no compiled office2john.exe), so the user's
+        // Python is required for .xlsx/.xls files.
+        std::wstring FindPython()
+        {
+            // SearchPathW looks through the system search path (PATH).
+            // Return the full path so the later CreateProcess call does not
+            // depend on PATH staying the same.
+            wchar_t buf[MAX_PATH] = {};
+            if (SearchPathW(NULL, L"python.exe", NULL, MAX_PATH, buf, NULL) > 0)
+                return std::wstring(buf);
+            if (SearchPathW(NULL, L"py.exe", NULL, MAX_PATH, buf, NULL) > 0)
+                return std::wstring(buf);
+            wchar_t userProfile[MAX_PATH] = {};
+            if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH))
+            {
+                std::wstring cand = std::wstring(userProfile) +
+                    L"\\anaconda3\\python.exe";
+                if (FileExists(cand)) return cand;
+                cand = std::wstring(userProfile) +
+                    L"\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
+                if (FileExists(cand)) return cand;
+                cand = std::wstring(userProfile) +
+                    L"\\AppData\\Local\\Programs\\Python\\Python311\\python.exe";
+                if (FileExists(cand)) return cand;
+            }
+            if (FileExists(L"C:\\Python312\\python.exe"))
+                return L"C:\\Python312\\python.exe";
+            if (FileExists(L"C:\\Python311\\python.exe"))
+                return L"C:\\Python311\\python.exe";
+            return L"";
+        }
+    }
+
     bool JohnCracker::ExtractHash(const std::wstring& archivePath,
         const std::wstring& hashFile, std::wstring& outError,
         const ProgressCallback& onProgress, const std::atomic<bool>* cancel)
@@ -461,9 +499,25 @@ namespace PassBk
             cmd = L"\"" + GetPerlDir() + L"\\portableshell.bat\" \"" +
                 runDir + L"\\" + tool + L"\" \"" + archivePath + L"\"";
         }
+        else if (ext == L".xlsx" || ext == L".xls")
+        {
+            // Office (Excel): office2john.py is a Python script (JtR ships
+            // no compiled office2john.exe), so a Python interpreter is
+            // required. stdout carries the hash; stderr is discarded by
+            // RunCapture (same as zip2john).
+            std::wstring python = FindPython();
+            if (python.empty())
+            {
+                outError = L"엑셀 해시 추출에는 Python이 필요합니다. "
+                    L"Python을 설치한 뒤 다시 시도해 주세요.";
+                return false;
+            }
+            cmd = L"\"" + python + L"\" \"" + runDir +
+                L"\\office2john.py\" \"" + archivePath + L"\"";
+        }
         else
         {
-            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF만 가능).";
+            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/엑셀만 가능).";
             return false;
         }
 
@@ -478,6 +532,32 @@ namespace PassBk
         {
             outError = L"해시를 추출할 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
             return false;
+        }
+        if (ext == L".xlsx" || ext == L".xls")
+        {
+            // office2john prints "<file>:$office$*..." (or $oldoffice$ for
+            // legacy .xls). Keep only the "$office$..." / "$oldoffice$..."
+            // span: hashcat needs the bare hash, and JtR accepts it too.
+            size_t b = output.find("$office$");
+            if (b == std::string::npos) b = output.find("$oldoffice$");
+            if (b == std::string::npos)
+            {
+                outError = L"Office 해시를 추출할 수 없습니다. "
+                    L"암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
+                return false;
+            }
+            size_t e = output.find_first_of("\r\n", b);
+            std::string clean = output.substr(b,
+                e == std::string::npos ? std::string::npos : e - b);
+            while (!clean.empty() &&
+                (clean.back() == ' ' || clean.back() == '\t'))
+                clean.pop_back();
+            if (clean.empty())
+            {
+                outError = L"Office 해시를 추출할 수 없습니다.";
+                return false;
+            }
+            output = clean + "\n";
         }
         std::ofstream f(hashFile, std::ios::binary | std::ios::trunc);
         if (!f.is_open())
@@ -695,6 +775,8 @@ namespace PassBk
         char head[16] = {};
         in.read(head, sizeof(head) - 1);
         std::string h(head);
+        if (h.rfind("$office$", 0) == 0) return "office";
+        if (h.rfind("$oldoffice$", 0) == 0) return "oldoffice";
         if (h.rfind("$pkzip$", 0) == 0) return "PKZIP";
         if (h.rfind("$rar5$", 0) == 0) return "RAR5";
         if (h.rfind("$rar$", 0) == 0) return "rar";
@@ -751,6 +833,7 @@ namespace PassBk
             // "Many salts" when it is absent.
             size_t pos = out.find("Only one salt:");
             if (pos == std::string::npos) pos = out.find("Many salts:");
+            if (pos == std::string::npos) pos = out.find("Raw:");
             if (pos != std::string::npos)
                 rate = ParseRateText(out.substr(pos));
         }

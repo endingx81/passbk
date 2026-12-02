@@ -216,12 +216,46 @@ namespace PassBk
         return first.find("$pkzip$") != std::string::npos;
     }
 
+    bool HashcatRunner::IsOfficeHash(const std::wstring& hashFile)
+    {
+        // Office hashes are written clean by ExtractHash (no filename
+        // prefix): first line is "$office$*..." (agile, 2007+) or
+        // "$oldoffice$*..." (legacy .xls). Either may also appear with a
+        // filename prefix, so use CONTAINS like IsPkzipHash.
+        std::string first = ReadTextFileHc(hashFile);
+        size_t nl = first.find('\n');
+        if (nl != std::string::npos) first = first.substr(0, nl);
+        return first.find("$office$") != std::string::npos ||
+            first.find("$oldoffice$") != std::string::npos;
+    }
+
     bool HashcatRunner::CleanHashForHashcat(const std::wstring& hashFile,
         const std::wstring& outCleanFile, std::wstring& outError)
     {
+        // Office hashes are already clean ("$office$..." / "$oldoffice$..."
+        // on the first line, written by ExtractHash). Copy that line as-is.
+        std::string raw = ReadTextFileHc(hashFile);
+        size_t ob = raw.find("$office$");
+        if (ob == std::string::npos) ob = raw.find("$oldoffice$");
+        if (ob != std::string::npos)
+        {
+            size_t oe = raw.find_first_of("\r\n", ob);
+            std::string clean = TrimStrHc(raw.substr(ob,
+                oe == std::string::npos ? std::string::npos : oe - ob));
+            if (clean.empty())
+            {
+                outError = L"Office 해시를 정리할 수 없습니다.";
+                return false;
+            }
+            if (!WriteTextFileHc(outCleanFile, clean + "\n"))
+            {
+                outError = L"hashcat용 해시 파일을 쓸 수 없습니다.";
+                return false;
+            }
+            return true;
+        }
         // zip2john prints "<file>:$pkzip$...$/pkzip$:<inner>:<archive>::<path>".
         // hashcat wants only the "$pkzip$...$/pkzip$" part.
-        std::string raw = ReadTextFileHc(hashFile);
         size_t b = raw.find("$pkzip$");
         if (b == std::string::npos)
         {
@@ -260,6 +294,8 @@ namespace PassBk
         DWORD exitCode = 0;
         if (!RunCapture(cmd, out, exitCode)) return 0;
         // Lines look like: "  17210 | PKZIP (Uncompressed)  | Archive"
+        // or "   9600 | MS Office 2013  | Document". A single hash can match
+        // more than one mode; take the first known one.
         std::istringstream ss(out);
         std::string line;
         while (std::getline(ss, line))
@@ -272,7 +308,8 @@ namespace PassBk
             for (char c : left) if (!isdigit((unsigned char)c)) { allDigits = false; break; }
             if (!allDigits) continue;
             int mode = atoi(left.c_str());
-            if (mode == 17200 || mode == 17210 || mode == 17220 || mode == 17225)
+            if (mode == 17200 || mode == 17210 || mode == 17220 || mode == 17225 ||
+                mode == 9500 || mode == 9600 || mode == 9700 || mode == 9800)
                 return mode;
         }
         return 0;
@@ -450,6 +487,27 @@ namespace PassBk
 
     bool HashcatRunner::ParseStatusLine(const std::string& line)
     {
+        // Cracked password line (Office): "$office$*...:password" or
+        // "$oldoffice$*...:password". The hash itself has no ':' (it uses
+        // '*' separators), so the password is after the last ':'.
+        if (line.rfind("$office$", 0) == 0 || line.rfind("$oldoffice$", 0) == 0)
+        {
+            size_t cp = line.rfind(':');
+            if (cp != std::string::npos && cp + 1 < line.size())
+            {
+                std::string pw = TrimStrHc(line.substr(cp + 1));
+                if (!pw.empty())
+                {
+                    std::lock_guard<std::mutex> lk(m_statusMutex);
+                    m_status.found = true;
+                    m_status.foundPassword = pw;
+                    m_status.finished = true;
+                    m_status.running = false;
+                    if (m_onStatus) m_onStatus();
+                    return true;
+                }
+            }
+        }
         // Cracked password line: "$pkzip$...$/pkzip$:password"
         size_t cp = line.find("$/pkzip$:");
         if (cp != std::string::npos)
@@ -546,7 +604,7 @@ namespace PassBk
         if (m_hashcatMode == 0)
         {
             std::lock_guard<std::mutex> lk(m_statusMutex);
-            m_status.error = L"이 ZIP 해시는 hashcat GPU 모드로 풀 수 없습니다. CPU(JtR)로 시도해 주세요.";
+            m_status.error = L"이 해시는 hashcat GPU 모드로 풀 수 없습니다. CPU(JtR)로 시도해 주세요.";
             m_status.finished = true;
             m_status.running = false;
             if (m_onStatus) m_onStatus();
@@ -689,7 +747,8 @@ namespace PassBk
             auto now = std::chrono::steady_clock::now();
             m_status.elapsedSec = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(now - startTime).count();
             // Final scan for the cracked password (hashcat prints
-            // "$pkzip$...$/pkzip$:password" when it cracks).
+            // "$pkzip$...$/pkzip$:password" when it cracks; Office prints
+            // "$office$*...:password" / "$oldoffice$*...:password").
             if (!m_status.found)
             {
                 size_t cp = allOut.find("$/pkzip$:");
@@ -703,6 +762,29 @@ namespace PassBk
                     {
                         m_status.found = true;
                         m_status.foundPassword = pw;
+                    }
+                }
+                // Office: "$office$*...:password" (hash has no ':', so the
+                // password is after the last ':' on that line).
+                if (!m_status.found)
+                {
+                    size_t ob = allOut.find("$office$");
+                    if (ob == std::string::npos) ob = allOut.find("$oldoffice$");
+                    if (ob != std::string::npos)
+                    {
+                        size_t eol = allOut.find('\n', ob);
+                        std::string oline = allOut.substr(ob,
+                            eol == std::string::npos ? std::string::npos : eol - ob);
+                        size_t ocp = oline.rfind(':');
+                        if (ocp != std::string::npos && ocp + 1 < oline.size())
+                        {
+                            std::string pw = TrimStrHc(oline.substr(ocp + 1));
+                            if (!pw.empty())
+                            {
+                                m_status.found = true;
+                                m_status.foundPassword = pw;
+                            }
+                        }
                     }
                 }
             }

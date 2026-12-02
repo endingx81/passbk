@@ -272,7 +272,7 @@ namespace PassBk
             wchar_t file[MAX_PATH] = {};
             OPENFILENAMEW ofn = { sizeof(ofn) };
             ofn.hwndOwner = m_hDlg;
-            ofn.lpstrFilter = L"압축 파일 (*.zip;*.rar;*.7z;*.pdf)\0*.zip;*.rar;*.7z;*.pdf\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0모든 파일 (*.*)\0*.*\0";
+            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls)\0*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Excel (*.xlsx;*.xls)\0*.xlsx;*.xls\0모든 파일 (*.*)\0*.*\0";
             ofn.lpstrFile = file;
             ofn.nMaxFile = MAX_PATH;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -457,19 +457,21 @@ namespace PassBk
         }
 
         // Parameters were captured on the UI thread (see OnCommand).
-        // PKZIP (ZipCrypto) hashes run on the GPU via hashcat when it is
-        // available; everything else stays on John the Ripper (CPU).
-        // If the hashcat download fails, fall back to JtR (CPU).
+        // PKZIP (ZipCrypto) and Office ($office$/$oldoffice$) hashes run on
+        // the GPU via hashcat when it is available; everything else stays
+        // on John the Ripper (CPU). If the hashcat download fails, fall
+        // back to JtR (CPU).
         m_useHashcat = false;
-        if (HashcatRunner::IsPkzipHash(m_hashFile) &&
-            !HashcatRunner::IsHashcatInstalled())
+        bool gpuHash = HashcatRunner::IsPkzipHash(m_hashFile) ||
+            HashcatRunner::IsOfficeHash(m_hashFile);
+        if (gpuHash && !HashcatRunner::IsHashcatInstalled())
         {
             postStatus(L"hashcat (GPU) 다운로드 중... (첫 사용 시 1회, ~23MB)");
             std::wstring hcErr;
             if (HashcatRunner::EnsureHashcatInstalled(postProgress, hcErr))
                 m_useHashcat = true;
         }
-        else if (HashcatRunner::IsPkzipHash(m_hashFile))
+        else if (gpuHash)
         {
             m_useHashcat = true;
         }
