@@ -153,6 +153,14 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.3.3.0, 543,744 bytes. Setup: `PassBkSetup.exe` 3,291,007 bytes + `PassBkSetup.zip` 3,047,077 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 70b8431.
 
+## v1.3.4 — john 프로세스 고아(orphan) 수정 (2026-12-02)
+- **요청 (사용자)**: "아까 프로그램이 꺼졌는데 john-avx2-omp.exe 이런 파일이 여러개 남아 계속 돌고 있었는데 니가 테스트 해서 남아있던건가?"
+- **원인**: `john.exe`는 9,216바이트짜리 런처일 뿐이고, 실제 크래킹은 자식 프로세스 `john-avx2-omp.exe`(8MB)가 함. PassBk의 `Stop()`은 `TerminateProcess(m_johnProcess)`로 런처만 죽였고, 자식 john은 고아가 되어 계속 CPU를 쓰며 돌아감. 중지/닫기를 할 때마다 john이 하나씩 남음. Muse의 GUI 테스트(찾기를 시작하고 중지/종료한 횟수 많음)도 고아를 여럿 남긴 것이 맞고, 사용자가 직접 중지/닫기를 해도 똑같이 남는 PassBk 자체 버그였음.
+- **수정**: john을 Windows Job Object에 넣음 (`CreateJobObjectW` + `AssignProcessToJobObject`, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). `Stop()`은 `TerminateJobObject`로 트리 전체(런처+자식)를 죽임. 워커 루프의 `m_stop` 분기도 잡을 종료. `KILL_ON_JOB_CLOSE`라서 PassBk가 강제 종료/크래시돼도 john이 같이 죽음 (고아 원천 차단).
+- **검증 (PC GUI 자동화 테스트)**: 7z 테스트 파일로 JtR 경로 강제 (PKZIP은 hashcat GPU로 가서 john이 안 뜸 — 첫 테스트가 이 함정에 빠져 john 미관측 PASS가 됨). (1) 찾기 시작→john 뜸 확인→중지 클릭→john 사라짐 PASS. (2) 다시 찾기 시작→창 닫기→PassBk와 john 둘 다 사라짐 PASS.
+- **빌드**: PassBk.exe v1.3.4.0, 544,768 bytes. Setup: `PassBkSetup.exe` 3,272,963 bytes + `PassBkSetup.zip` 3,026,084 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD b9cafd6.
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -185,3 +193,6 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **(v1.3.3) 싱글 인스턴스 분기는 "뮤텍스 있음 + 창 없음"을 조용히 종료로 처리하면 안 된다.** 그 조합은 좀비 프로세스(창은 없고 뮤텍스만 잡음)인데, 조용히 종료하면 사용자는 창을 전혀 못 봄. 재시도 후에도 창이 없으면 좀비로 간주하고 새 창을 띄울 것.
 - **(v1.3.3) 프로세스가 안 죽는 원인은 스레드 상태로 확인할 것.** 메인 스레드 Wait/UserRequest + CPU 거의 0 = `GetMessageW` 블록. 조인 대기가 아니라 메시지 루프 문제였음. WM_NULL을 메인 스레드에 포스트해서 프로세스가 끝나면 루프 블록 확정.
 - **(v1.3.3) 소스 파일의 줄바꿈을 확인하고 앵커를 맞출 것.** main.cpp는 LF 전용, CrackPasswordDlg.cpp는 LF 위주 혼합이라 `\r\n` 앵커가 안 맞음. 바이트 단위로 실제 줄바꿈을 확인한 뒤 스크립트를 쓸 것. (Close()의 `if (m_hDlg)`는 8칸 들여쓰기라 4칸 앵커도 안 맞았음.)
+- **(v1.3.4) `john.exe`는 런처다.** 9KB짜리 래퍼가 CPU에 맞는 실제 바이너리(`john-avx2-omp.exe`, 8MB)를 자식으로 띄움. `TerminateProcess`로 런처만 죽이면 자식이 고아가 되어 계속 돎. 자식을 띄우는 외부 도구는 Job Object로 트리째 관리할 것 (`TerminateJobObject` + `KILL_ON_JOB_CLOSE`).
+- **(v1.3.4) 고아 프로세스는 Stop/닫기 테스트에서 자식 프로세스까지 확인할 것.** PassBk가 사라졌다고 끝이 아니라 `john-avx2-omp.exe`가 tasklist에 남는지까지 봐야 함.
+- **(v1.3.4) PKZIP 테스트는 hashcat GPU 경로로 간다.** john 고아 테스트를 PKZIP 파일로 하면 john이 아예 안 떠서 "중지 후 john 없음"이 가짜 PASS가 됨. JtR 경로를 강제하려면 RAR/7z 파일로 테스트할 것.
