@@ -124,6 +124,17 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.3.0.0. Setup: `PassBkSetup.exe` 3,172,627 bytes + `PassBkSetup.zip` 2,929,679 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD a04d835, 태그 v1.3.0, 릴리즈 id 466052425 (에셋 2개).
 
+## v1.3.1 — Python 없이 엑셀 해시 추출 (2026-12-02)
+- **요청 (사용자)**: Python 필요 없는 버전으로 개선해달라고 함 (v1.3.0은 office2john.py 때문에 Python이 필요했음).
+- **방식**: Office 해시 추출을 C++ 네이티브로 구현. 암호 걸린 Office 파일(.xlsx/.xls)은 OLE 복합 문서라서 Windows 내장 `StgOpenStorage` (ole32.lib, `#pragma comment(lib, "ole32.lib")`)로 `EncryptionInfo` 스트림을 직접 읽음 — Python도, office2john.py도, 직접 만든 CFB 파서도 필요 없음. office2john.py 소스를 읽고 해시 만드는 로직을 그대로 C++로 옮김.
+- **Agile (Office 2010/2013, major 4 minor 4, flags 0x40)**: EncryptionInfo 8바이트 헤더 뒤의 XML에서 `<p:encryptedKey>` 속성을 문자열 검색으로 추출 (spinCount/keyBits/saltSize/hashAlgorithm/saltValue/encryptedVerifierHashInput/encryptedVerifierHashValue). SHA1→2010, SHA512→2013. base64 디코드 + hex 인코드해서 `$office$*버전*spin*keyBits*saltSize*saltHex*verifierInputHex*verifierHashHex[0:64]` 생성. 주의: `<keyData>`에도 saltValue가 있어서 encryptedKey 요소 기준으로 찾아야 함.
+- **Office 2007 (CryptoAPI 바이너리 헤더)**: headerLength + 8개 4바이트 필드 + CSPName 뒤의 salt/verifier/verifierHash를 읽어서 `$office$*2007*verifierHashSize*keySize*saltSize*...` 생성.
+- **구형 .xls (RC4, EncryptionInfo 스트림 없음)**: Workbook/Book 스트림에서 BIFF FILEPASS 레코드(0x2f)를 찾아서 단순 RC4 헤더(salt 16/verifier 16/hash 16)를 읽어 `$oldoffice$0*...` 생성. CryptoAPI RC4 변형은 네이티브 미지원 (office2john.py 경로가 없어져서 해당 파일은 실패 메시지가 나옴).
+- **실수 기록**: 처음에 `FindPython`을 익명 네임스페이스 헬퍼로 만들었는데 `JohnCracker::RunCapture`가 private이라 C2248 빌드 에러 — `SearchPathW`로 바꿨다가, 네이티브 구현으로 갈아엎으면서 `FindPython` 자체를 삭제함. 두 번째로 pb_nopy2.py가 clean-block 문자열이 달라서 assert 실패로 파일 저장을 통째로 놓침 (part 1만 적용돼서 FindPython 미정의 빌드 에러) — 문자열이 안 맞으면 저장 전에 실패하니까, 긴 교체는 파일에서 실제 문자열을 먼저 읽고 할 것.
+- **검증 (PC GUI 자동화 테스트)**: 암호 "12345"인 테스트 .xlsx, 숫자만 1-5자리 → 5초·10초 폴에서 "그래픽카드 데이터 로딩 중...", 15초에 "암호 탐색 중 (GPU)" + 26.3K개/초, 20초에 "12345" 찾음. office2john.py로 만든 해시와 동일한 결과 (크랙 성공이 곧 해시 정확성 증명).
+- **빌드**: PassBk.exe v1.3.1.0. Setup: `PassBkSetup.exe` 3,295,031 bytes + `PassBkSetup.zip` 3,055,059 bytes (프로젝트 폴더; ole32 정적 링크라 v1.3.0보다 약간 큼).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 3743bac, 태그 v1.3.1, 릴리즈 id 466060470 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
