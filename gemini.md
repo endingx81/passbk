@@ -77,6 +77,16 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.1.3.0. Setup: `PassBkSetup.exe` 2,954,512 bytes + `PassBkSetup.zip` 2,710,426 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, 태그 v1.1.3, 릴리즈 id (465937987) (에셋 2개).
 
+## v1.1.4 — "현재 수준" 깨진 글자 수정 + JtR 세션 잠금 수정 (2026-12-02)
+- **증상 (사용자 보고)**: "현재 수준" 필드에 깨진 글자가 나옴.
+- **원인**: `CrackPasswordDlg::UpdateStatusUI`에서 UTF-8 `std::string`인 `levelText`를 `std::wstring(levelText.begin(), levelText.end())`로 바이트 단위 widening — UTF-8 바이트 하나하나가 wchar_t가 돼서 한글이 깨짐. 다른 라벨은 `L"..."` 리터럴이라 멀쩡했고 이것만 깨짐. 같은 잠재 버그가 `foundPassword`(찾은 암호), `currentTry`(지금 시도 중)에도 있었음.
+- **수정**: `Utf8ToWide` 헬퍼 추가 (`MultiByteToWideChar(CP_UTF8)` 시도, 실패하면 CP_ACP 폴백) + 세 곳을 `Utf8ToWide(...)`로 교체. ASCII 전용(버전 태그, charset)은 그대로 둠.
+- **같이 발견된 문제 — JtR 세션 잠금**: 테스트 중 찾기가 "John the Ripper가 비정상 종료되었습니다." + 0개 시도로 즉시 실패. 원인: 이전 john 세션이 남긴 `ezcrack.rec/.log`가 stale 상태로 남아 새 `--session=ezcrack` 실행이 "Crash recovery file is locked: ezcrack.rec"으로 실패. 직접 재현 확인 (john exit 1) → stale 파일 삭제 후 john이 정상 실행됨 (22M guesses/s) 확인.
+- **수정**: `JohnCracker::Start()`에서 새 찾기 시작 전에 `ezcrack.rec`/`ezcrack.log` 삭제. `john.pot`(크랙된 암호 DB)은 건드리지 않음. 다이얼로그는 항상 Start()만 부르고 Resume()은 안 쓰므로 안전.
+- **검증 (PC GUI 자동화 테스트)**: "현재 수준"이 "무차별 대입 1자리 (숫자+소문자)"로 깨끗하게 표시됨. 알려진 암호(5자리 숫자) 테스트 zip → 5초 안에 "암호를 찾았습니다!" + 정확한 암호 표시. 참고: 사용자의 `downloads.zip`은 파일이 추가돼 다시 압축된 상태라 기존 5자리 암호로는 안 찾아짐 — 암호가 바뀐 것으로 보이며 코드 문제는 아님.
+- **빌드**: PassBk.exe v1.1.4.0. Setup: `PassBkSetup.exe` 2,957,069 bytes + `PassBkSetup.zip` 2,715,582 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 6c6f471, 태그 v1.1.4, 릴리즈 id 465967596 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -90,3 +100,5 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - (2026-12-02) JohnCracker.cpp에 이미 `TrimStr`이 있었는데 같은 익명 네임스페이스에 또 추가해서 C2084 중복 정의 — **새 헬퍼를 넣기 전에 같은 이름이 파일에 이미 있는지 grep으로 확인할 것**. (원본 TrimStr은 파일 뒤쪽에 있었고, 앞쪽에서 쓰는 코드는 앞쪽 정의를 써야 함 — 결국 원본을 앞쪽으로 옮기고 뒤쪽 것을 삭제하는 것으로 해결.)
 - (2026-12-02) **RunCapture가 stdout+stderr를 같은 파이프에 합쳐서 해시 파일이 오염됐다.** zip2john의 stderr 진단이 해시 파일에 섞여 진짜 해시가 갈라지고, JtR이 0번 시도하고 "NO PASSWORD" 유령을 "찾음"으로 보고. 외부 도구의 stdout만 필요한 곳(해시 추출, --show 파싱)은 stderr를 분리/버릴 것. 단, john 실시간 진행 상황은 stderr로 나오니 WorkerMain의 합치기는 건드리면 안 됨.
 - (2026-12-02) **"NO PASSWORD"를 진짜 암호로 착각했다.** JtR --show의 플레이스홀더 문자열인데, 파서가 콜론만 보고 암호로 받아들렸. 외부 도구 출력의 특수 문자열(플레이스홀더/요약)은 반드시 명시적으로 제외할 것.
+- **(v1.1.4) UTF-8 `std::string`을 `std::wstring(s.begin(), s.end())`로 바이트 단위 widening 하면 한글이 깨진다.** "현재 수준"이 깨진 글자로 나온 원인. `MultiByteToWideChar(CP_UTF8)`로 변환할 것 (`Utf8ToWide` 헬퍼). ASCII 전용(버전 태그, charset)은 widening이 무해하지만 UTF-8이 섞일 수 있는 문자열(찾은 암호, 시도 중인 암호, 레벨 텍스트)은 반드시 변환할 것.
+- **(v1.1.4) JtR 세션 파일(`ezcrack.rec`/`.log`)이 stale로 남으면 다음 찾기 실행이 "Crash recovery file is locked"으로 즉시 실패한다.** 이전 실행이 죽거나 끝난 뒤에도 세션 파일이 남아 있으면 `--session=ezcrack`이 exit 1로 실패하고 다이얼로그는 "비정상 종료" + 0개 시도를 보여준다. 새 찾기 시작(`Start()`) 전에 stale 세션 파일을 삭제할 것. `john.pot`은 건드리지 말 것 (크랙된 암호 DB).
