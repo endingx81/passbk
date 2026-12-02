@@ -55,9 +55,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int nCmdShow
         {
             ShowWindow(hExisting, SW_RESTORE);
             SetForegroundWindow(hExisting);
+            if (hMutex) CloseHandle(hMutex);
+            return 0;
         }
-        if (hMutex) CloseHandle(hMutex);
-        return 0;
+        // v1.3.3: no window but the mutex is held = the previous instance
+        // is a zombie (window closed but process never exited, pre-v1.3.3
+        // bug). It may just be shutting down, so wait 1s and retry once.
+        // If there is still no window, treat it as a zombie and launch
+        // a new window anyway -- silently exiting here leaves the user
+        // with no window at all. Keep the mutex handle open so this
+        // instance still owns single-instance while it runs.
+        Sleep(1000);
+        hExisting = FindWindowW(NULL, L"PassBk - 암호 해제");
+        if (hExisting)
+        {
+            ShowWindow(hExisting, SW_RESTORE);
+            SetForegroundWindow(hExisting);
+            if (hMutex) CloseHandle(hMutex);
+            return 0;
+        }
     }
 
     CrackPasswordDlg* pDlg = nullptr;

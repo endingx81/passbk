@@ -130,6 +130,12 @@ namespace PassBk
             KillTimer(m_hDlg, CRACK_TIMER_ID);
             DestroyWindow(m_hDlg);
             m_hDlg = NULL;
+            // v1.3.3: without this, the process stays alive after the window
+            // closes (GetMessageW never returns 0 for a modeless dialog),
+            // so the next launch finds the mutex held, finds no window,
+            // and exits silently -- user sees nothing. Post the quit
+            // message explicitly so the main loop exits and the process ends.
+            PostQuitMessage(0);
         }
         if (!m_hashFile.empty())
         {
