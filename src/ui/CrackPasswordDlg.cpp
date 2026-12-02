@@ -618,6 +618,11 @@ namespace PassBk
         auto st = ActiveStatus();
         std::wstring levelW = Utf8ToWide(st.levelText);
         SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_LEVEL, levelW.c_str());
+        // Engine status text (e.g. hashcat "그래픽카드 데이터 로딩 중...").
+        // Only when the engine sets one; otherwise keep the setup message.
+        if (!st.statusText.empty())
+            SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_STATUS,
+                Utf8ToWide(st.statusText).c_str());
 
         std::wstring g = FormatCount(st.guesses) + L"개 시도";
         if (!st.currentTry.empty())

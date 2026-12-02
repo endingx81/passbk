@@ -36,6 +36,7 @@ namespace PassBk
             std::string foundPassword;
             std::wstring error;
             std::string levelText;      // e.g. "무차별 대입 4자리 (숫자+소문자)"
+            std::string statusText;     // status label text (e.g. GPU loading)
         };
 
         static const wchar_t* kJtrUrl;

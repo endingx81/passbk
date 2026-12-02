@@ -359,9 +359,11 @@ namespace PassBk
             std::lock_guard<std::mutex> lk(m_statusMutex);
             m_status = CrackStatus{};
             m_status.running = true;
-            m_status.levelText = (mode == Mode::Wordlist)
-                ? "사전 탐색 중 (GPU)"
-                : "무차별 대입 " + std::to_string(minLen) + "자리부터 (GPU)";
+            // hashcat takes ~10-15s to init (device detect + kernel
+            // compile) before the first Progress line. Show the GPU
+            // loading state so it does not look stuck at 0 tries.
+            m_status.levelText = "그래픽카드 데이터 로딩 중...";
+            m_status.statusText = "그래픽카드 데이터 로딩 중...";
         }
         m_worker = std::thread(&HashcatRunner::WorkerMain, this);
         return true;
@@ -476,8 +478,12 @@ namespace PassBk
             try { tried = std::stoull(num); } catch (...) { return false; }
             std::lock_guard<std::mutex> lk(m_statusMutex);
             if (tried > m_status.guesses) m_status.guesses = tried;
+            // First real progress: hashcat finished loading, now cracking.
             if (m_mode == Mode::BruteForce)
                 m_status.levelText = BuildLevelText(m_status.guesses);
+            else
+                m_status.levelText = "사전 탐색 중 (GPU)";
+            m_status.statusText = "암호 탐색 중 (GPU)";
             if (m_onStatus) m_onStatus();
             return true;
         }
