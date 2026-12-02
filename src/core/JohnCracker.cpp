@@ -762,6 +762,148 @@ namespace PassBk
         }
     }
 
+    namespace
+    {
+        // Remove every "<tag .../>" (self-closing) or "<tag ...>...</tag>"
+        // element from an XML document. Returns the number removed.
+        int RemoveXmlElement(std::string& xml, const char* tag)
+        {
+            int removed = 0;
+            std::string open = std::string("<") + tag;
+            std::string closeTag = std::string("</") + tag + ">";
+            while (true)
+            {
+                size_t p = xml.find(open);
+                if (p == std::string::npos) break;
+                // Make sure it is really "<tag" and not "<tagXxx".
+                size_t after = p + open.size();
+                if (after < xml.size() && xml[after] != ' ' && xml[after] != '\t' &&
+                    xml[after] != '\r' && xml[after] != '\n' && xml[after] != '/' &&
+                    xml[after] != '>')
+                    break; // a longer tag name; stop (should not happen)
+                size_t gt = xml.find('>', p);
+                if (gt == std::string::npos) break;
+                if (gt > p && xml[gt - 1] == '/')
+                {
+                    // Self-closing "<tag .../>".
+                    xml.erase(p, gt - p + 1);
+                }
+                else
+                {
+                    size_t ce = xml.find(closeTag, gt);
+                    if (ce == std::string::npos) break;
+                    xml.erase(p, ce + closeTag.size() - p);
+                }
+                ++removed;
+            }
+            return removed;
+        }
+
+    }
+
+    bool JohnCracker::RemoveXlsxProtection(const std::wstring& xlsxPath,
+        std::wstring& outNewPath, std::wstring& outError, int& outRemovedCount)
+    {
+        outNewPath.clear();
+        outRemovedCount = 0;
+        if (LowerExt(xlsxPath) != L".xlsx")
+        {
+            outError = L"엑셀(.xlsx) 파일에만 사용할 수 있습니다.";
+            return false;
+        }
+        // Output: "<stem>_보호해제.xlsx" next to the original.
+        size_t dot = xlsxPath.find_last_of(L'.');
+        std::wstring stem = (dot == std::wstring::npos)
+            ? xlsxPath : xlsxPath.substr(0, dot);
+        std::wstring newPath = stem + L"_보호해제.xlsx";
+        if (!CopyFileW(xlsxPath.c_str(), newPath.c_str(), FALSE))
+        {
+            outError = L"파일을 복사할 수 없습니다.";
+            return false;
+        }
+        // Extract the copy to a temp dir.
+        wchar_t tempBase[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tempBase);
+        std::wstring tempDir = std::wstring(tempBase) + L"passbk_unprotect\\";
+        // Clear any stale temp dir, then extract.
+        {
+            std::wstring cmd = L"cmd /c rmdir /s /q \"" + tempDir + L"\"";
+            STARTUPINFOW si = { sizeof(si) };
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi = { 0 };
+            std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+            buf.push_back(L'\0');
+            if (CreateProcessW(NULL, buf.data(), NULL, NULL, FALSE,
+                CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+            {
+                WaitForSingleObject(pi.hProcess, INFINITE);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+        }
+        std::wstring err7z;
+        if (!SevenZipHelper::ExtractAll(xlsxPath, tempDir, &err7z))
+        {
+            DeleteFileW(newPath.c_str());
+            outError = L"엑셀 압축을 풀 수 없습니다 (암호화된 파일은 열기 암호를 먼저 찾아야 합니다): " + err7z;
+            return false;
+        }
+        // Modify xl/workbook.xml and xl/worksheets/sheet*.xml.
+        std::vector<std::wstring> relPaths;
+        int removed = 0;
+        std::wstring wbPath = tempDir + L"xl\\workbook.xml";
+        std::string wbXml = ReadTextFile(wbPath);
+        if (!wbXml.empty())
+        {
+            int n = RemoveXmlElement(wbXml, "workbookProtection");
+            if (n > 0 && WriteTextFile(wbPath, wbXml))
+            {
+                removed += n;
+                relPaths.push_back(L"xl\\workbook.xml");
+            }
+        }
+        std::wstring wsDir = tempDir + L"xl\\worksheets\\";
+        WIN32_FIND_DATAW fd = {};
+        HANDLE hFind = FindFirstFileW((wsDir + L"sheet*.xml").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                std::wstring sp = wsDir + fd.cFileName;
+                std::string sXml = ReadTextFile(sp);
+                if (!sXml.empty())
+                {
+                    int n = RemoveXmlElement(sXml, "sheetProtection");
+                    if (n > 0 && WriteTextFile(sp, sXml))
+                    {
+                        removed += n;
+                        relPaths.push_back(std::wstring(L"xl\\worksheets\\") + fd.cFileName);
+                    }
+                }
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+        }
+        if (removed == 0)
+        {
+            DeleteFileW(newPath.c_str());
+            outError = L"보호가 걸려 있지 않습니다.";
+            return false;
+        }
+        // Write the modified XML files back into the copied .xlsx.
+        // 7za "u" preserves the rest of the archive (including the
+        // [Content_Types].xml position and all other entries).
+        if (!SevenZipHelper::UpdateFiles(newPath, tempDir, relPaths, &err7z))
+        {
+            DeleteFileW(newPath.c_str());
+            outError = L"보호 해제 파일을 만드는 데 실패했습니다: " + err7z;
+            return false;
+        }
+        outNewPath = newPath;
+        outRemovedCount = removed;
+        return true;
+    }
+
     bool JohnCracker::ExtractHash(const std::wstring& archivePath,
         const std::wstring& hashFile, std::wstring& outError,
         const ProgressCallback& onProgress, const std::atomic<bool>* cancel)

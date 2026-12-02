@@ -55,6 +55,7 @@ BEGIN
     LTEXT           "John the Ripper:", IDC_STATIC, 12, 270, 80, 12
     LTEXT           "미설치", IDC_CRACK_LBL_JTR_VERSION, 96, 270, 130, 12
     PUSHBUTTON      "업데이트 확인", IDC_CRACK_BTN_CHECK_UPDATE, 240, 268, 80, 14
+    PUSHBUTTON      "엑셀 보호 해제", IDC_CRACK_BTN_UNPROTECT, 324, 268, 84, 14
     DEFPUSHBUTTON   "시작", IDC_CRACK_BTN_START, 232, 292, 60, 16
     PUSHBUTTON      "중지", IDC_CRACK_BTN_STOP, 300, 292, 60, 16
     PUSHBUTTON      "닫기", IDC_CRACK_BTN_CLOSE, 364, 292, 44, 16
@@ -62,8 +63,8 @@ END
 
 // Version Info
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,3,1,0
-PRODUCTVERSION  1,3,1,0
+FILEVERSION     1,3,2,0
+PRODUCTVERSION  1,3,2,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
 FILEFLAGS       VS_FF_DEBUG
@@ -80,12 +81,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "ai-open.kr"
             VALUE "FileDescription",  "PassBk Password Recovery"
-            VALUE "FileVersion",      "1.3.1.0"
+            VALUE "FileVersion",      "1.3.2.0"
             VALUE "InternalName",     "PassBk"
             VALUE "LegalCopyright",   "Copyright (C) 2026 ai-open.kr. All rights reserved."
             VALUE "OriginalFilename", "PassBk.exe"
             VALUE "ProductName",      "PassBk"
-            VALUE "ProductVersion",   "1.3.1.0"
+            VALUE "ProductVersion",   "1.3.2.0"
         END
     END
     BLOCK "VarFileInfo"

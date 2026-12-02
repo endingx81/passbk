@@ -197,6 +197,7 @@ namespace PassBk
         SetDlgItemTextW(m_hDlg, IDC_CRACK_EDT_MAXLEN, L"8");
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), FALSE);
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), FALSE);
+        UpdateUnprotectButton();
         if (m_archivePath.empty())
         {
             SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_TARGET, L"파일을 선택하세요.");
@@ -261,6 +262,21 @@ namespace PassBk
         return std::wstring(cs.begin(), cs.end());
     }
 
+    void CrackPasswordDlg::UpdateUnprotectButton()
+    {
+        // Enabled only for .xlsx files (the unzip trick needs a ZIP-based
+        // Office file; .xls is a binary OLE document, not a ZIP).
+        std::wstring ext;
+        size_t dot = m_archivePath.find_last_of(L'.');
+        if (dot != std::wstring::npos)
+        {
+            ext = m_archivePath.substr(dot);
+            for (auto& c : ext) c = towlower(c);
+        }
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNPROTECT),
+            ext == L".xlsx" && !m_cracking);
+    }
+
     void CrackPasswordDlg::OnCommand(WPARAM wParam)
     {
         int id = LOWORD(wParam);
@@ -288,6 +304,7 @@ namespace PassBk
                 SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_TARGET, m_archivePath.c_str());
                 SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, L"");
                 EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), FALSE);
+                UpdateUnprotectButton();
                 RefreshWordlistCombo();
                 SetStatusText(L"파일을 선택했습니다. 시작을 누르세요.");
             }
@@ -397,6 +414,40 @@ namespace PassBk
                 std::string pw = st.foundPassword;
                 Close();
                 m_onFound(pw);
+            }
+            break;
+        }
+        case IDC_CRACK_BTN_UNPROTECT:
+        {
+            // Excel sheet/workbook protection removal (the unzip trick).
+            // Only for .xlsx (ZIP-based); an encrypted file cannot be
+            // unzipped at all, so that case fails with a clear message.
+            if (m_cracking) break;
+            if (m_archivePath.empty())
+            {
+                SetStatusText(L"파일을 먼저 선택하세요.");
+                break;
+            }
+            std::wstring newPath, err;
+            int removed = 0;
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNPROTECT), FALSE);
+            SetStatusText(L"엑셀 보호 해제 중...");
+            bool ok = JohnCracker::RemoveXlsxProtection(m_archivePath,
+                newPath, err, removed);
+            UpdateUnprotectButton();
+            if (ok)
+            {
+                std::wstring msg = L"보호를 해제했습니다 (" +
+                    std::to_wstring(removed) + L"개 항목):\n" + newPath;
+                SetStatusText(msg);
+                MessageBoxW(m_hDlg, msg.c_str(), L"PassBk - 보호 해제",
+                    MB_OK | MB_ICONINFORMATION);
+            }
+            else
+            {
+                SetStatusText(err);
+                MessageBoxW(m_hDlg, err.c_str(), L"PassBk - 보호 해제",
+                    MB_OK | MB_ICONWARNING);
             }
             break;
         }

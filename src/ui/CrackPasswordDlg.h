@@ -40,6 +40,7 @@ namespace PassBk
 
         void RefreshWordlistCombo();
         void UpdateModeControls();
+        void UpdateUnprotectButton(); // enabled only for .xlsx files
         void UpdateStatusUI();
         void SetStatusText(const std::wstring& text);
         void StartDownload(int which); // 0 = Cyclone, 1 = RockYou, 2 = JtR update

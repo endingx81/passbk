@@ -75,6 +75,19 @@ namespace PassBk
             const ProgressCallback& onProgress = nullptr,
             const std::atomic<bool>* cancel = nullptr);
 
+        // Removes sheet/workbook protection from an .xlsx file WITHOUT a
+        // password (the unzip trick): the .xlsx is a ZIP; delete the
+        // <sheetProtection> / <workbookProtection> elements from the sheet
+        // and workbook XML and write the result to a new file
+        // "<stem>_보호해제.xlsx" next to the original. This only removes
+        // EDIT protection, NOT the file-open (encryption) password -- an
+        // encrypted file cannot even be unzipped. Returns false when the
+        // file is not a .xlsx, has no protection, or the rewrite fails.
+        // outRemovedCount is the number of protection elements removed.
+        static bool RemoveXlsxProtection(const std::wstring& xlsxPath,
+            std::wstring& outNewPath, std::wstring& outError,
+            int& outRemovedCount);
+
         JohnCracker();
         ~JohnCracker();
 
