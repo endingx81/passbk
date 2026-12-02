@@ -135,6 +135,15 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.3.1.0. Setup: `PassBkSetup.exe` 3,295,031 bytes + `PassBkSetup.zip` 3,055,059 bytes (프로젝트 폴더; ole32 정적 링크라 v1.3.0보다 약간 큼).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 3743bac, 태그 v1.3.1, 릴리즈 id 466060470 (에셋 2개).
 
+## v1.3.2 — 엑셀 보호 해제 (압축 풀기 방식) (2026-12-02)
+- **요청 (사용자)**: "예전 엑셀파일은 압축 풀어서 암호를 그냥 없에는 방법도 있었는데 확인해줘" → 확인 결과 되는 방법이 맞고, 사용자가 "어"로 추가 승인.
+- **방식**: .xlsx는 ZIP이라서 압축을 풀고 `xl/worksheets/sheet*.xml`의 `<sheetProtection .../>`와 `xl/workbook.xml`의 `<workbookProtection .../>`를 지우고 다시 넣으면 시트/통합문서 보호가 사라짐. 7za.exe로 원본 복사본(`<파일명>_보호해제.xlsx`)에 수정된 XML만 업데이트하는 방식이라 [Content_Types].xml 위치 등 나머지 ZIP 구조는 그대로 유지됨.
+- **구현**: `JohnCracker::RemoveXlsxProtection` (JohnCracker.cpp) + `SevenZipHelper::UpdateFiles` (7za u, 작업 디렉토리를 temp로 해서 상대 경로 유지). 다이얼로그에 "엑셀 보호 해제" 버튼 (IDC_CRACK_BTN_UNPROTECT=7029, "업데이트 확인" 옆) — .xlsx 파일일 때만 활성화. 누르면 복사본을 만들고 보호 해제 개수(몇 개 항목)를 메시지로 표시. 보호가 없으면 "보호가 걸려 있지 않습니다". 암호화된 파일(열기 암호)은 압축 해제가 안 돼서 실패 메시지로 안내.
+- **중요한 구분**: 이건 **편집 보호(시트/통합문서 보호) 해제**이지 **열기 암호(파일 암호화) 해제**가 아님. 열기 암호가 걸린 파일은 ZIP 자체가 암호화돼서 압축을 풀 수조차 없음 — 그건 크래킹이 필요. .xls(구형 바이너리)는 ZIP이 아니라서 이 방법이 안 통함 (버튼이 .xlsx일 때만 활성화).
+- **검증 (PC GUI 자동화 테스트)**: 보호된 테스트 엑셀(시트+통합문서 보호, 암호 "secret") → 버튼 클릭 → `protected_보호해제.xlsx` 생성, sheet=False, workbook=False, 데이터(A1=Hello, A2=123) 그대로. 원본은 그대로 보호 유지. (주의: GUI 테스트 중 VM이 재시작돼서 테스트 프로세스가 끊겼지만, 출력 파일이 이미 만들어져 있었고 openpyxl로 직접 검증해서 PASS 확인. 끊긴 테스트의 PassBk.exe(PID 4492)는 taskkill로 정리.)
+- **빌드**: PassBk.exe v1.3.2.0, 544,256 bytes. Setup: `PassBkSetup.exe` 3,304,170 bytes + `PassBkSetup.zip` 3,060,231 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 01806c4, 태그 v1.3.2, 릴리즈 id 466090005 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -158,3 +167,8 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **(v1.2.0) hashcat용 해시는 `$pkzip$`를 `$pkzip2$`로 바꾸면 안 된다.** `--identify`가 `$pkzip2$` 변환본을 거부하고 원래 `$pkzip$`만 받음. 파일명 접두사/꼬리 필드만 제거할 것.
 - **(v1.2.0) hashcat 속도 파싱은 숫자와 단위 사이의 공백을 건너뛰어야 한다.** "238.7 MH/s"는 숫자와 "MH/s" 사이에 공백이 있어서 접미사 제거 후 바로 숫자를 찾으면 0을 반환. `ParseSpeedText`가 공백을 건너뛰게 수정 (JtR 벤치마크 `ParseRateText`와 같은 함정).
 - **(v1.2.0) .rc 파일은 절대 ASCII로 읽고 쓰지 말 것.** `encoding="ascii", errors="ignore"`로 읽으면 UTF-8 한글(대화상자 제목 "암호 해제" 등)이 통째로 날아감 (36줄 손상). .rc 수정은 바이트 단위 replace로 할 것 (기존 규칙과 동일).
+
+- **(v1.3.2) C++ 소스에서 문자열 끝에 백슬래시가 오면 두 개를 써야 한다.** `L"passbk_unprotect\\"`처럼 써야 하는데 JSON→heredoc→Python을 거치면서 백슬래시가 반으로 줄어들어 `L"passbk_unprotect\"`가 되었고, 닫는 따옴표가 이스케이프돼서 C2001 "newline in constant" 에러. 스크립트에서 C++ 경로 문자열을 만들 때는 백슬래시를 명시적으로 만들 것 (chr(92) 사용). (v1.3.2에서 passbk_unprotect, xl/workbook.xml, xl/worksheets 4곳을 전부 고침.)
+- **(v1.3.2) CreateProcessW의 인자 순서를 헷갈리지 말 것.** lpEnvironment가 7번째, lpCurrentDirectory가 8번째. 작업 디렉토리를 7번째에 넣으면 C2664. 7za `u`를 temp 디렉토리 기준으로 실행하려면 lpCurrentDirectory(8번째)에 넣을 것.
+- **(v1.3.2) 새 헬퍼를 넣기 전에 같은 이름이 파일에 이미 있는지 grep으로 확인할 것.** `ReadTextFile`/`WriteTextFile`을 새로 만들었는데 이미 같은 시그니처가 있어서 C2084 중복 정의. (v1.1.5의 TrimStr 실수와 같은 함정 — 이번엔 기존 헬퍼를 재사용하는 것으로 해결.)
+- **(v1.3.2) `std::vector`를 쓰는 헤더는 `<vector>`를 포함할 것.** SevenZipHelper.h에 `UpdateFiles` 선언을 추가하면서 `<vector>` include를 빼먹어 C2039.
