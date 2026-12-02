@@ -386,17 +386,27 @@ namespace PassBk
         if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return false;
         SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
+        // NOTE (2026-12-02, v1.1.3): stderr must NOT share the stdout pipe.
+        // zip2john writes diagnostics to stderr ("ver 2.0 efh ... PKZIP Encr:
+        // ...", "If that is not the case, the hash may be uncrackable..."),
+        // and the merged stream was written verbatim into the hash file.
+        // The garbage lines split the real hash, so JtR never tried the real
+        // password (0 guesses) and --show reported a phantom "NO PASSWORD"
+        // entry instead. stderr goes to NUL; only stdout is captured.
+        HANDLE hNull = CreateFileW(L"NUL", GENERIC_WRITE, 0, &sa, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, NULL);
         STARTUPINFOW si = { sizeof(si) };
         si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
         si.hStdOutput = hWrite;
-        si.hStdError = hWrite;
+        si.hStdError = (hNull != INVALID_HANDLE_VALUE) ? hNull : hWrite;
         PROCESS_INFORMATION pi = { 0 };
         std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
         cmdBuf.push_back(L'\0');
         BOOL ok = CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, TRUE,
             CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
         CloseHandle(hWrite);
+        if (hNull != INVALID_HANDLE_VALUE) CloseHandle(hNull);
         if (!ok) { CloseHandle(hRead); return false; }
 
         char buf[4096];
@@ -874,6 +884,12 @@ namespace PassBk
                 : t.substr(first + 1, second - first - 1);
             pw = TrimStr(pw);
             if (pw.empty()) continue;
+            // JtR prints the literal placeholder "NO PASSWORD" for a hash it
+            // lists without a cracked password (seen when the hash file was
+            // contaminated with zip2john stderr). It is never a real password
+            // (extraction with it fails with exit code 2), so never accept
+            // it as "found" -- keep searching / report not found instead.
+            if (pw == "NO PASSWORD") continue;
             std::lock_guard<std::mutex> lk(m_statusMutex);
             m_status.found = true;
             m_status.foundPassword = pw;

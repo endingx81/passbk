@@ -67,6 +67,16 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe 433,664 bytes, v1.1.2.0. Setup: `PassBkSetup.exe` 2,940,980 bytes + `PassBkSetup.zip` 2,698,567 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 499cd2a, 태그 v1.1.2, 릴리즈 id 465920339 (에셋 2개).
 
+## v1.1.3 — "NO PASSWORD" 유령 찾기 수정 + 해시 파일 오염 수정 (2026-12-02)
+- **증상 (사용자 보고)**: v1.1.2를 설치했는데도 그대로. 스크린샷: 무차별 대입 라디오는 켜지고 옵션도 활성화됐는데, 찾기 결과가 "암호를 찾았습니다!" + "찾은 암호: NO PASSWORD", 시도 횟수 0개, 속도 0개/초, 경과 시간 0초. "이 암호로 압축 풀기"를 누르면 "압축 해제 실패 (종료 코드 2)".
+- **진짜 원인 (확인됨 — 해시 파일 오염)**: `JohnCracker::RunCapture`가 stdout과 stderr를 **같은 파이프**에 연결 (`si.hStdOutput = hWrite; si.hStdError = hWrite;`). zip2john은 해시(stdout) 말고도 진단(stderr)을 출력하는데 ("ver 2.0 efh 5455 ... PKZIP Encr: ...", "If that is not the case, the hash may be uncrackable..."), 그 stderr 줄들이 해시 파일에 그대로 섞여 들어감. 실제 해시 파일(10줄): stderr 진단 6줄 + 진짜 해시 앞부분 + stderr 경고 2줄 + 해시 뒷부분 — 진짜 해시가 두 조각으로 갈라짐. 그래서 JtR이 진짜 해시를 못 읽고 0번 시도하고 즉시 종료, `--show`는 "NO PASSWORD"라는 유령 항목을 "찾음"으로 보고함.
+- **"NO PASSWORD"의 정체**: JtR `--show`가 해시를 찾았는데 크랙된 암호가 없을 때 찍는 리터럴 플레이스홀더. PassBk 문자열이 아님. pot 파일에도 없음 (pot에는 하네스 "dragon" + 테스트 "abc"만 있었음). 즉 v1.1.2의 --show 파서가 이 플레이스홀더를 진짜 암호로 착각해서 "찾았다"고 한 것.
+- **수정 1 (근본)**: `RunCapture`에서 stderr를 NUL로 돌림 (`CreateFileW(L"NUL", ...)` → `si.hStdError`), stdout만 캡처. 이제 해시 파일은 진짜 해시 1줄만 들어감 (223,416 bytes, stderr 흔적 없음). **주의**: `WorkerMain`의 john 실행부는 stderr를 stdout 파이프에 합치는 것을 **유지** — john의 실시간 진행 상황(guesses/c/s)이 stderr로 나오기 때문. 두 곳 다 `SetHandleInformation` + 같은 STARTUPINFO 패턴이라, 수정은 `RunCapture` 함수 기준으로 줄 단위로 정확히 타겟팅할 것 (문자열 치환은 두 곳 다 매칭돼서 실패함).
+- **수정 2 (방어)**: `RefreshFoundPassword`에서 `pw == "NO PASSWORD"`면 스킵 (찾은 것으로 처리하지 않음).
+- **검증 (PC에서 GUI 자동화 테스트)**: v1.1.3 빌드로 사용자의 `F:\downloads\downloads.zip`에 무차별 대입 실행 → 해시 파일 1줄(깨끗함), 5초 안에 "암호를 찾았습니다!" + 진짜 암호 표시, 7za로 6개 스크린샷 압축 해제 성공 (종료 코드 0). 사용자의 암호는 5자리 숫자 (pot에 기록됨 — 채팅에는 암호 값 노출 금지).
+- **빌드**: PassBk.exe v1.1.3.0. Setup: `PassBkSetup.exe` 2,954,512 bytes + `PassBkSetup.zip` 2,710,426 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, 태그 v1.1.3, 릴리즈 id (PLACEHOLDER_RELEASE_ID) (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -78,3 +88,5 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - (2026-12-02) **"no password"는 PassBk 문자열이 아니었다.** 소스 전수 grep에 없음 — JtR의 "No password hashes loaded"나 "암호를 찾지 못했습니다"를 사용자가 요약한 표현일 가능성이 큼. 사용자의 문구를 그대로 믿고 소스에서 찾지 말고, 실제 로그/pot 파일로 확인할 것 (john.pot에는 하네스 "dragon" 1건만 있었고 사용자 해시는 크랙된 적이 없었음).
 - (2026-12-02) **GitHub API는 compact JSON을 반환한다** (`"tag_name":"v1.9.1-ce"` — 콜론 뒤 공백 없음). VM에서 `python json.load`로 본 예쁘게 출력된 JSON을 보고 `"tag_name": "` (공백 포함)으로 파싱했다가 CheckForUpdate가 실패함. JSON 파싱은 콜론 뒤 공백을 건너뛰고 따옴표를 찾을 것.
 - (2026-12-02) JohnCracker.cpp에 이미 `TrimStr`이 있었는데 같은 익명 네임스페이스에 또 추가해서 C2084 중복 정의 — **새 헬퍼를 넣기 전에 같은 이름이 파일에 이미 있는지 grep으로 확인할 것**. (원본 TrimStr은 파일 뒤쪽에 있었고, 앞쪽에서 쓰는 코드는 앞쪽 정의를 써야 함 — 결국 원본을 앞쪽으로 옮기고 뒤쪽 것을 삭제하는 것으로 해결.)
+- (2026-12-02) **RunCapture가 stdout+stderr를 같은 파이프에 합쳐서 해시 파일이 오염됐다.** zip2john의 stderr 진단이 해시 파일에 섞여 진짜 해시가 갈라지고, JtR이 0번 시도하고 "NO PASSWORD" 유령을 "찾음"으로 보고. 외부 도구의 stdout만 필요한 곳(해시 추출, --show 파싱)은 stderr를 분리/버릴 것. 단, john 실시간 진행 상황은 stderr로 나오니 WorkerMain의 합치기는 건드리면 안 됨.
+- (2026-12-02) **"NO PASSWORD"를 진짜 암호로 착각했다.** JtR --show의 플레이스홀더 문자열인데, 파서가 콜론만 보고 암호로 받아들렸. 외부 도구 출력의 특수 문자열(플레이스홀더/요약)은 반드시 명시적으로 제외할 것.
