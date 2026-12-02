@@ -53,6 +53,29 @@ namespace PassBk
             WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, out.data(), n, NULL, NULL);
             return out;
         }
+
+        // UTF-8 std::string -> std::wstring. NOTE (2026-12-02, v1.1.4):
+        // NEVER widen byte-by-byte (std::wstring(s.begin(), s.end())) --
+        // each UTF-8 byte becomes its own wchar_t, so Korean text shows as
+        // mojibake ("현재 수준" label was garbled). Try UTF-8 first, fall
+        // back to the system ANSI page (CP949 on Korean Windows) for bytes
+        // that are not valid UTF-8 (e.g. a password from a CP949 wordlist).
+        std::wstring Utf8ToWide(const std::string& s)
+        {
+            if (s.empty()) return {};
+            int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, NULL, 0);
+            if (n > 0)
+            {
+                std::wstring out((size_t)n - 1, L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
+                return out;
+            }
+            n = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, NULL, 0);
+            if (n <= 0) return {};
+            std::wstring out((size_t)n - 1, L'\0');
+            MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, out.data(), n);
+            return out;
+        }
     }
 
     CrackPasswordDlg::CrackPasswordDlg(HWND hParent, const std::wstring& archivePath,
@@ -549,7 +572,7 @@ namespace PassBk
             EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_STOP), FALSE);
             if (st.found)
             {
-                std::wstring foundW(st.foundPassword.begin(), st.foundPassword.end());
+                std::wstring foundW = Utf8ToWide(st.foundPassword);
                 SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_FOUND, foundW.c_str());
                 EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT), TRUE);
                 SetStatusText(L"암호를 찾았습니다!");
@@ -573,13 +596,13 @@ namespace PassBk
     void CrackPasswordDlg::UpdateStatusUI()
     {
         auto st = m_cracker.GetStatus();
-        std::wstring levelW(st.levelText.begin(), st.levelText.end());
+        std::wstring levelW = Utf8ToWide(st.levelText);
         SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_LEVEL, levelW.c_str());
 
         std::wstring g = FormatCount(st.guesses) + L"개 시도";
         if (!st.currentTry.empty())
         {
-            std::wstring t(st.currentTry.begin(), st.currentTry.end());
+            std::wstring t = Utf8ToWide(st.currentTry);
             g += L" (현재: " + t + L")";
         }
         SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_GUESSES, g.c_str());

@@ -609,6 +609,19 @@ namespace PassBk
                 ? "사전 탐색 중"
                 : "무차별 대입 " + std::to_string(minLen) + "자리부터";
         }
+        // NOTE (2026-12-02, v1.1.4): a previous john session can leave a
+        // stale ezcrack.rec/.log behind (killed run, crash, or a finished
+        // run whose session file john still treats as "in progress"). A new
+        // john run with --session=ezcrack then fails immediately with
+        // "Crash recovery file is locked: ezcrack.rec" and the dialog shows
+        // "John the Ripper가 비정상 종료되었습니다." with 0 guesses.
+        // Start() always begins a FRESH crack (the dialog never calls
+        // Resume()), so drop the stale session files here. john.pot (the
+        // cracked-password database) is NOT touched. If a john process is
+        // genuinely still running, DeleteFileW fails silently and john will
+        // report the lock error as before.
+        DeleteFileW((GetJohnRunDir() + L"\\ezcrack.rec").c_str());
+        DeleteFileW((GetJohnRunDir() + L"\\ezcrack.log").c_str());
         m_sessionDir = GetJohnRunDir();
         m_worker = std::thread(&JohnCracker::WorkerMain, this);
         return true;
