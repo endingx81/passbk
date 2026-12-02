@@ -113,6 +113,17 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.2.1.0. Setup: `PassBkSetup.exe` 3,167,685 bytes + `PassBkSetup.zip` 2,924,326 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 43a74ca, 태그 v1.2.1, 릴리즈 id 466022245 (에셋 2개).
 
+## v1.3.0 — 엑셀(.xlsx/.xls) 지원 (2026-12-02)
+- **요청 (사용자)**: 엑셀 파일 여는 것도 추가해달라고 함.
+- **방식**: Office 해시는 `office2john.py` (JtR run 디렉토리, .py 스크립트 — 컴파일된 exe 없음)로 추출하고, hashcat GPU로 풂. `office2john.py`는 Python이 필요해서 `FindPython()`으로 python/py를 찾음 (`SearchPathW`로 PATH 검색 + anaconda3/Python312/Python311 잘 알려진 경로; `RunCapture`는 private이라 익명 네임스페이스 헬퍼에서 못 부름 — 처음에 그걸로 빌드 에러 C2248 남).
+- **해시**: office2john 출력은 `<파일>:$office$*...` 형태 — 파일명 접두사를 떼고 `$office$...` (agile, 2007+) 또는 `$oldoffice$...` (구형 .xls)만 해시 파일에 저장. hashcat은 깨끗한 해시가 필요하고 JtR도 깨끗한 형태를 받음.
+- **GPU**: `HashcatRunner::IsOfficeHash`로 라우팅, `DetectMode`가 Office 모드 9500/9600/9700/9800도 받음 (`--identify`가 Office 2013 해시에 9600을 반환). 크랙된 줄은 `$office$*...:비밀번호` 형태 — 해시 안에 `:`가 없어서 마지막 `:` 뒤가 비밀번호. `CleanHashForHashcat`은 Office 해시를 그대로 복사.
+- **속도 (RTX 3090, 실측)**: Office 2013 (agile, SHA512, 10만 회 반복) hashcat GPU ~26.4K개/초 — CPU JtR `office` 포맷 ~240개/초의 약 110배. PKZIP GPU(17.6 GH/s)보다 훨씬 느린 건 Office 암호화 자체가 반복 연산을 많이 해서 그럼 (설계상 느림). 5자리 숫자는 ~20초 만에 찾음. **주의**: 긴 비밀번호는 Office가 느려서 시간이 오래 걸림 (8자리 숫자+소문자는 GPU로도 수십 분~수 시간).
+- **JtR 폴백**: hashcat이 없으면 JtR CPU `office`/`oldoffice` 포맷으로 풂. `FormatForHashFile`에 office/oldoffice 추가. `GetFormatRate`는 office 벤치마크가 "Raw: 5998 c/s real" 형태라 "Raw:" 줄도 파싱하게 함 (기존 "Only one salt:"/"Many salts:"가 없어서 10M 기본값으로 떨어지던 문제).
+- **검증 (PC GUI 자동화 테스트)**: 암호 "12345"인 테스트 .xlsx (msoffcrypto-tool로 직접 만들어서 암호화, agile). 숫자만 체크하고 1-5자리 무차별 대입 → 5초·10초 폴에서 "그래픽카드 데이터 로딩 중...", 15초에 "암호 탐색 중 (GPU)" + 25.9K개/초, 20초에 "12345" 찾음. (처음 테스트는 숫자+소문자 36자라 5자리 공간이 6천만 개라 120초 안에 못 찾음 — 테스트만 숫자 전용으로 바꿔서 재확인. 프로그램 문제가 아님.)
+- **빌드**: PassBk.exe v1.3.0.0. Setup: `PassBkSetup.exe` 3,172,627 bytes + `PassBkSetup.zip` 2,929,679 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD a04d835, 태그 v1.3.0, 릴리즈 id 466052425 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
