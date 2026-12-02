@@ -548,20 +548,37 @@ namespace PassBk
                 }
             }
             // c/s: N  or  Nc/s
+            // NOTE (2026-12-02, v1.1.5): john prints the rate with a K/M/G
+            // suffix ("22053Kp/s"). The old code walked back digits only, so
+            // the 'K' stopped it and cps stayed 0 (speed showed 0/s).
             p = line.find("c/s:");
             if (p != std::string::npos)
             {
-                cps = strtod(line.c_str() + p + 4, NULL);
+                const char* numStart = line.c_str() + p + 4;
+                char* numEnd = NULL;
+                cps = strtod(numStart, &numEnd);
+                if (numEnd && *numEnd == 'K') cps *= 1e3;
+                else if (numEnd && *numEnd == 'M') cps *= 1e6;
+                else if (numEnd && *numEnd == 'G') cps *= 1e9;
             }
             else
             {
                 p = line.find("c/s");
                 if (p != std::string::npos && p > 0)
                 {
-                    size_t s = p;
+                    size_t end = p;
+                    double mult = 1.0;
+                    if (end > 0)
+                    {
+                        char suf = line[end - 1];
+                        if (suf == 'K') { mult = 1e3; --end; }
+                        else if (suf == 'M') { mult = 1e6; --end; }
+                        else if (suf == 'G') { mult = 1e9; --end; }
+                    }
+                    size_t s = end;
                     while (s > 0 && (isdigit((unsigned char)line[s - 1]) || line[s - 1] == '.'))
                         --s;
-                    if (s < p) cps = strtod(line.c_str() + s, NULL);
+                    if (s < end) cps = strtod(line.c_str() + s, NULL) * mult;
                 }
             }
             // trying: xxx
@@ -601,10 +618,15 @@ namespace PassBk
         m_maxLen = maxLen;
         m_onStatus = onStatus;
         m_stop = false;
+        // Calibrated rate for the live progress display (benchmarked once
+        // per format, then cached). First run costs ~6s for the benchmark.
+        m_rateCps = GetFormatRate(FormatForHashFile(hashFile));
         {
             std::lock_guard<std::mutex> lk(m_statusMutex);
             m_status = CrackStatus{};
             m_status.running = true;
+            m_status.rateCps = m_rateCps;
+            m_status.speedCps = m_rateCps;
             m_status.levelText = (mode == Mode::Wordlist)
                 ? "사전 탐색 중"
                 : "무차별 대입 " + std::to_string(minLen) + "자리부터";
@@ -663,6 +685,85 @@ namespace PassBk
     std::string JohnCracker::GetLevelText()
     {
         return GetStatus().levelText;
+    }
+
+    std::string JohnCracker::FormatForHashFile(const std::wstring& hashFile)
+    {
+        // Map the hash prefix to the JtR format name used for benchmarking.
+        std::ifstream in(hashFile, std::ios::binary);
+        if (!in) return "PKZIP";
+        char head[16] = {};
+        in.read(head, sizeof(head) - 1);
+        std::string h(head);
+        if (h.rfind("$pkzip$", 0) == 0) return "PKZIP";
+        if (h.rfind("$rar5$", 0) == 0) return "RAR5";
+        if (h.rfind("$rar$", 0) == 0) return "rar";
+        if (h.rfind("$7z$", 0) == 0) return "7z";
+        if (h.rfind("$zip2$", 0) == 0) return "ZIP";
+        return "PKZIP";
+    }
+
+    double JohnCracker::ParseRateText(const std::string& text)
+    {
+        // Parse a rate like "31449K c/s" or "22448K c/s" (K/M/G suffix).
+        // NOTE (2026-12-02, v1.1.5): the benchmark prints a SPACE between the
+        // number and "c/s" ("22448K c/s"), so the char before "c/s" is ' ',
+        // not 'K'. Skip whitespace first or the parse returns 0 and the
+        // rate falls back to the 10M default.
+        size_t p = text.find("c/s");
+        if (p == std::string::npos || p == 0) return 0;
+        size_t end = p;
+        while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t')) --end;
+        double mult = 1.0;
+        if (end > 0)
+        {
+            char suf = text[end - 1];
+            if (suf == 'K') { mult = 1e3; --end; }
+            else if (suf == 'M') { mult = 1e6; --end; }
+            else if (suf == 'G') { mult = 1e9; --end; }
+        }
+        size_t st = end;
+        while (st > 0 && (isdigit((unsigned char)text[st - 1]) || text[st - 1] == '.'))
+            --st;
+        if (st >= end) return 0;
+        return strtod(text.c_str() + st, NULL) * mult;
+    }
+
+    double JohnCracker::GetFormatRate(const std::string& format)
+    {
+        // One-time benchmark per format, cached in the John dir. john prints
+        // NO live status to a pipe, so the current-length display is derived
+        // from this calibrated rate x elapsed time.
+        std::wstring fmtW(format.begin(), format.end());
+        std::wstring cache = GetJohnDir() + L"\\rate_" + fmtW + L".txt";
+        {
+            std::ifstream in(cache);
+            double v = 0;
+            if (in && (in >> v) && v > 0) return v;
+        }
+        std::wstring cmd = L"\"" + GetJohnExe() + L"\" --test --format=" + fmtW;
+        std::string out;
+        DWORD exitCode = 0;
+        double rate = 0;
+        if (RunCapture(cmd, out, exitCode) && exitCode == 0)
+        {
+            // "Only one salt" matches a single-hash crack; fall back to
+            // "Many salts" when it is absent.
+            size_t pos = out.find("Only one salt:");
+            if (pos == std::string::npos) pos = out.find("Many salts:");
+            if (pos != std::string::npos)
+                rate = ParseRateText(out.substr(pos));
+        }
+        if (rate > 0)
+        {
+            std::ofstream f(cache);
+            if (f) f << rate;
+            return rate;
+        }
+        // Benchmark failed: generic fallback (PKZIP-class speed). The level
+        // boundaries are ~36x apart, so even a rough rate lands on the
+        // right length in almost every case.
+        return 10000000.0;
     }
 
     std::string JohnCracker::BuildLevelText(uint64_t guesses)
@@ -789,11 +890,26 @@ namespace PassBk
                                 if (ParseStatusLine(lineBuf, g, cps, trying))
                                 {
                                     std::lock_guard<std::mutex> lk(m_statusMutex);
-                                    if (g > 0) m_status.guesses = g;
                                     if (cps > 0) m_status.speedCps = cps;
                                     if (!trying.empty()) m_status.currentTry = trying;
                                     m_status.elapsedSec = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(
                                         std::chrono::steady_clock::now() - startTime).count();
+                                    // NOTE (2026-12-02, v1.1.5): the "<N>g" in john's live
+                                    // line is the CRACKED count (0 until a password is
+                                    // found), NOT the tried count. Feeding it to
+                                    // BuildLevelText kept the level stuck at the initial
+                                    // length ("1자리부터") forever. The level and the
+                                    // "tried" count come from rate x elapsed instead.
+                                    // ("guesses: N" in the end summary IS the tried count.)
+                                    if (lineBuf.find("guesses:") != std::string::npos && g > 0)
+                                    {
+                                        if (g > m_status.guesses) m_status.guesses = g;
+                                    }
+                                    else
+                                    {
+                                        uint64_t tried = (uint64_t)(m_status.speedCps * (double)m_status.elapsedSec);
+                                        if (tried > m_status.guesses) m_status.guesses = tried;
+                                    }
                                     m_status.levelText = BuildLevelText(m_status.guesses);
                                     if (m_onStatus) m_onStatus();
                                 }
@@ -806,6 +922,26 @@ namespace PassBk
                 else break;
             }
             if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) break;
+            // Progress refresh (1s throttle): john prints no live status to
+            // a pipe, so elapsed / tried / level are derived from the
+            // calibrated rate x elapsed time. Without this the level label
+            // stays at the initial length forever.
+            {
+                auto now = std::chrono::steady_clock::now();
+                uint64_t elapsed = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(now - startTime).count();
+                std::lock_guard<std::mutex> lk(m_statusMutex);
+                if (elapsed != m_status.elapsedSec)
+                {
+                    m_status.elapsedSec = elapsed;
+                    if (m_mode == Mode::BruteForce && m_rateCps > 0)
+                    {
+                        uint64_t tried = (uint64_t)(m_rateCps * (double)elapsed);
+                        if (tried > m_status.guesses) m_status.guesses = tried;
+                        m_status.levelText = BuildLevelText(m_status.guesses);
+                    }
+                    if (m_onStatus) m_onStatus();
+                }
+            }
         }
 
         // Drain remaining output.
@@ -827,9 +963,17 @@ namespace PassBk
                             if (ParseStatusLine(lineBuf, g, cps, trying))
                             {
                                 std::lock_guard<std::mutex> lk(m_statusMutex);
-                                if (g > 0) m_status.guesses = g;
                                 if (cps > 0) m_status.speedCps = cps;
                                 if (!trying.empty()) m_status.currentTry = trying;
+                                if (lineBuf.find("guesses:") != std::string::npos && g > 0)
+                                {
+                                    if (g > m_status.guesses) m_status.guesses = g;
+                                }
+                                else
+                                {
+                                    uint64_t tried = (uint64_t)(m_status.speedCps * (double)m_status.elapsedSec);
+                                    if (tried > m_status.guesses) m_status.guesses = tried;
+                                }
                                 m_status.levelText = BuildLevelText(m_status.guesses);
                             }
                             lineBuf.clear();

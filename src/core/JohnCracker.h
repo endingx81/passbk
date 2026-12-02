@@ -30,6 +30,7 @@ namespace PassBk
             bool found = false;
             uint64_t guesses = 0;       // total candidates tried
             double speedCps = 0.0;      // candidates per second
+            double rateCps = 0.0;       // calibrated rate (benchmark), candidates/sec
             uint64_t elapsedSec = 0;
             std::string currentTry;     // candidate john is currently trying
             std::string foundPassword;
@@ -96,6 +97,13 @@ namespace PassBk
         void WorkerMain();
         void PollStatus();
         void RefreshFoundPassword();
+        // NOTE (2026-12-02, v1.1.5): john prints NO live status to a pipe
+        // when run non-interactively, so real-time progress (elapsed /
+        // tried / current length) is derived from a calibrated rate x
+        // elapsed time instead of parsing john's output.
+        static std::string FormatForHashFile(const std::wstring& hashFile);
+        static double GetFormatRate(const std::string& format);
+        static double ParseRateText(const std::string& text);
         static bool RunCapture(const std::wstring& cmd, std::string& outStdout,
             DWORD& outExitCode, const std::atomic<bool>* cancel = nullptr);
         std::string BuildLevelText(uint64_t guesses);
@@ -112,6 +120,7 @@ namespace PassBk
         HANDLE m_johnProcess = NULL;
         CrackStatus m_status;
         std::mutex m_statusMutex;
+        double m_rateCps = 0.0; // calibrated cracking rate for this hash format
         std::wstring m_sessionDir; // JohnDir\session
     };
 }
