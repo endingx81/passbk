@@ -75,7 +75,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **수정 2 (방어)**: `RefreshFoundPassword`에서 `pw == "NO PASSWORD"`면 스킵 (찾은 것으로 처리하지 않음).
 - **검증 (PC에서 GUI 자동화 테스트)**: v1.1.3 빌드로 사용자의 `F:\downloads\downloads.zip`에 무차별 대입 실행 → 해시 파일 1줄(깨끗함), 5초 안에 "암호를 찾았습니다!" + 진짜 암호 표시, 7za로 6개 스크린샷 압축 해제 성공 (종료 코드 0). 사용자의 암호는 5자리 숫자 (pot에 기록됨 — 채팅에는 암호 값 노출 금지).
 - **빌드**: PassBk.exe v1.1.3.0. Setup: `PassBkSetup.exe` 2,954,512 bytes + `PassBkSetup.zip` 2,710,426 bytes (프로젝트 폴더).
-- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, 태그 v1.1.3, 릴리즈 id (PLACEHOLDER_RELEASE_ID) (에셋 2개).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, 태그 v1.1.3, 릴리즈 id (465937987) (에셋 2개).
 
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
