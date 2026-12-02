@@ -96,6 +96,16 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.1.5.0. Setup: `PassBkSetup.exe` 3,130,514 bytes + `PassBkSetup.zip` 2,888,394 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 1c6d910, 태그 v1.1.5, 릴리즈 id 465985582 (에셋 2개).
 
+## v1.2.0 — hashcat GPU 크래킹 (PKZIP) (2026-12-02)
+- **배경 (사용자 요청)**: "그래픽카드 이용한다고 안했어? 왜 CPU 사용율만 오르지?" — JtR 1.9.1에는 PKZIP용 GPU 포맷이 없어서 CPU만 씀. 사용자가 hashcat GPU 통합을 승인.
+- **방식**: hashcat 8.1.0을 첫 사용 때 GitHub(hashcat/hashcat)에서 받아 `%LOCALAPPDATA%\PassBk\Hashcat\hashcat-8.1.0\`에 전개 (~23MB → ~113MB). Setup에 안 넣음 (JtR과 같은 방식). PKZIP(`$pkzip$`) 해시만 hashcat GPU로, RAR/7z/AES-ZIP은 JtR CPU 유지.
+- **해시 변환**: zip2john 출력은 `<파일>:$pkzip$...$/pkzip$:<내부>:<아카이브>::<경로>` 형태라 hashcat이 그대로는 안 받음. `CleanHashForHashcat`이 `$pkzip$...$/pkzip$` 부분만 잘라서 `%TEMP%\passbk_hashcat.hash`에 씀. `$pkzip$`를 `$pkzip2$`로 바꾸면 오히려 안 됨 (--identify가 거부). 모드는 `hashcat --identify`로 자동 결정 (17200/17210/17220/17225 중 첫 번째; 테스트 zip은 17210과 17225 둘 다 됨).
+- **실행**: 무차별 대입은 `-a 3 -i --increment-min <min> --increment-max <max> -1 <charset> <mask>` (mask = `?1` x maxLen, `-1`은 문자셋 리터럴). 사전은 `-a 0`. `--status --status-timer=2 --session=passbk --potfile-disable --quiet`. hashcat은 JtR과 달리 실시간 상태(`Progress`/`Speed.#1`/`Status`)를 출력해서 시도 횟수·속도·현재 자리를 그대로 파싱 (추정 불필요).
+- **속도 (RTX 3090, 실측)**: 벤치마크 모드 17200=11.58 GH/s, 17210=3.53 GH/s, 17225=21.38 GH/s. 실제 크래킹은 ~17.6 GH/s (17,755M개/초) — CPU JtR ~22M/s의 약 800배. 8자리 소문자 "abcdefgh"를 ~30초 만에 찾음 (CPU로는 수 시간). hashcat은 OpenCL로 RTX 3090을 씀 (CUDA Toolkit 미설치라 CUDA가 아니라 OpenCL 폴백 — 그래도 빠름).
+- **주의**: hashcat 시작에 ~10-15초 걸림 (장치 감지 + 커널 컴파일) — 그 동안은 0개 시도/1자리부터로 보임. 첫 실행에만 hashcat 다운로드(~23MB) + JtR 벤치마크가 있으면 시작이 늦어짐.
+- **빌드**: PassBk.exe v1.2.0.0 (517,120 bytes). Setup: `PassBkSetup.exe` 3,189,220 bytes + `PassBkSetup.zip` 2,947,112 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 1d35a4a, 태그 v1.2.0, 릴리즈 id 466012044 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -115,3 +125,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **(v1.1.5) JtR은 파이프로 실행하면 실행 중 상태 줄을 출력하지 않는다.** 20초간 raw 바이트를 읽어봐도 시작 4줄만 나오고 이후 무음. 실시간 진행 표시는 JtR 출력 파싱에 의존하면 안 되고, 벤치마크 속도 x 경과 시간으로 추정할 것. (`--status`도 .rec 파일이 체크포인트 때만 갱신돼서 stale함.)
 - **(v1.1.5) 벤치마크 출력은 "22448K c/s"처럼 숫자와 c/s 사이에 공백이 있다.** `ParseRateText`가 공백을 안 건너뛰면 0을 반환해서 기본값(10M)으로 떨어짐. 속도 파싱은 공백을 건너뛰고 K/M/G 접미사를 처리할 것.
 - **(v1.1.5) JtR 1.9.1-ce에는 PKZIP용 GPU 포맷이 없다.** `ZIP-opencl`은 AES ZIP(`$zip2$`)용이고 `$pkzip$` 해시는 안 받음. PKZIP GPU를 원하면 hashcat(mode 17200) 통합이 필요.
+- **(v1.2.0) zip2john 해시 파일은 `$pkzip$`로 시작하지 않는다.** 파일명 접두사(`<파일>:$pkzip$...`)가 붙어 있어서 offset-0 prefix 검사는 항상 false를 반환하고 GPU 경로를 절대 안 탐. 해시 종류 판정은 첫 줄에 `$pkzip$`이 포함되는지로 할 것.
+- **(v1.2.0) hashcat용 해시는 `$pkzip$`를 `$pkzip2$`로 바꾸면 안 된다.** `--identify`가 `$pkzip2$` 변환본을 거부하고 원래 `$pkzip$`만 받음. 파일명 접두사/꼬리 필드만 제거할 것.
+- **(v1.2.0) hashcat 속도 파싱은 숫자와 단위 사이의 공백을 건너뛰어야 한다.** "238.7 MH/s"는 숫자와 "MH/s" 사이에 공백이 있어서 접미사 제거 후 바로 숫자를 찾으면 0을 반환. `ParseSpeedText`가 공백을 건너뛰게 수정 (JtR 벤치마크 `ParseRateText`와 같은 함정).
+- **(v1.2.0) .rc 파일은 절대 ASCII로 읽고 쓰지 말 것.** `encoding="ascii", errors="ignore"`로 읽으면 UTF-8 한글(대화상자 제목 "암호 해제" 등)이 통째로 날아감 (36줄 손상). .rc 수정은 바이트 단위 replace로 할 것 (기존 규칙과 동일).
