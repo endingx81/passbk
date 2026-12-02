@@ -6,6 +6,7 @@
 #include <atomic>
 #include <thread>
 #include "JohnCracker.h"
+#include "HashcatRunner.h"
 
 namespace PassBk
 {
@@ -57,6 +58,21 @@ namespace PassBk
         FoundCallback m_onFound;
 
         JohnCracker m_cracker;
+        // GPU engine (hashcat) for $pkzip$ hashes; m_useHashcat selects it.
+        HashcatRunner m_hashcat;
+        std::atomic<bool> m_useHashcat{ false };
+        JohnCracker::CrackStatus ActiveStatus()
+        {
+            return m_useHashcat.load() ? m_hashcat.GetStatus() : m_cracker.GetStatus();
+        }
+        void ActiveStop()
+        {
+            if (m_useHashcat.load()) m_hashcat.Stop(); else m_cracker.Stop();
+        }
+        uint64_t ActiveTotalGuesses()
+        {
+            return m_useHashcat.load() ? m_hashcat.GetTotalGuesses() : m_cracker.GetTotalGuesses();
+        }
         std::wstring m_hashFile;
         std::vector<std::wstring> m_wordlistPaths;
         bool m_hashReady = false;

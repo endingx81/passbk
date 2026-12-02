@@ -107,6 +107,7 @@
     <ClInclude Include="res\resource.h" />
     <ClInclude Include="src\core\HttpDownload.h" />
     <ClInclude Include="src\core\JohnCracker.h" />
+    <ClInclude Include="src\core\HashcatRunner.h" />
     <ClInclude Include="src\core\SevenZipHelper.h" />
     <ClInclude Include="src\core\WordlistManager.h" />
     <ClInclude Include="src\ui\CrackPasswordDlg.h" />
@@ -114,6 +115,7 @@
   <ItemGroup>
     <ClCompile Include="src\core\HttpDownload.cpp" />
     <ClCompile Include="src\core\JohnCracker.cpp" />
+    <ClCompile Include="src\core\HashcatRunner.cpp" />
     <ClCompile Include="src\core\SevenZipHelper.cpp" />
     <ClCompile Include="src\core\WordlistManager.cpp" />
     <ClCompile Include="src\main.cpp" />

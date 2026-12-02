@@ -122,7 +122,7 @@ namespace PassBk
         if (m_checkThread.joinable()) m_checkThread.join();
         if (m_cracking)
         {
-            m_cracker.Stop();
+            ActiveStop();
             m_cracking = false;
         }
         if (m_hDlg)
@@ -381,7 +381,7 @@ namespace PassBk
         case IDC_CRACK_BTN_STOP:
             if (m_cracking)
             {
-                m_cracker.Stop();
+                ActiveStop();
                 m_cracking = false;
                 SetStatusText(L"중지했습니다. 다시 시작하면 이어서 계속합니다.");
                 EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_START), TRUE);
@@ -391,7 +391,7 @@ namespace PassBk
             break;
         case IDC_CRACK_BTN_EXTRACT:
         {
-            auto st = m_cracker.GetStatus();
+            auto st = ActiveStatus();
             if (st.found && m_onFound)
             {
                 std::string pw = st.foundPassword;
@@ -457,11 +457,31 @@ namespace PassBk
         }
 
         // Parameters were captured on the UI thread (see OnCommand).
+        // PKZIP (ZipCrypto) hashes run on the GPU via hashcat when it is
+        // available; everything else stays on John the Ripper (CPU).
+        // If the hashcat download fails, fall back to JtR (CPU).
+        m_useHashcat = false;
+        if (HashcatRunner::IsPkzipHash(m_hashFile) &&
+            !HashcatRunner::IsHashcatInstalled())
+        {
+            postStatus(L"hashcat (GPU) 다운로드 중... (첫 사용 시 1회, ~23MB)");
+            std::wstring hcErr;
+            if (HashcatRunner::EnsureHashcatInstalled(postProgress, hcErr))
+                m_useHashcat = true;
+        }
+        else if (HashcatRunner::IsPkzipHash(m_hashFile))
+        {
+            m_useHashcat = true;
+        }
         m_cracking = true;
         if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_UPDATE, 0, 0);
-        m_cracker.Start(m_hashFile, m_startMode, m_setupWordlist, m_setupCharset,
-            m_setupMinLen, m_setupMaxLen,
-            [&]() { if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_UPDATE, 0, 0); });
+        auto onStatus = [&]() { if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_UPDATE, 0, 0); };
+        if (m_useHashcat.load())
+            m_hashcat.Start(m_hashFile, m_startMode, m_setupWordlist, m_setupCharset,
+                m_setupMinLen, m_setupMaxLen, onStatus);
+        else
+            m_cracker.Start(m_hashFile, m_startMode, m_setupWordlist, m_setupCharset,
+                m_setupMinLen, m_setupMaxLen, onStatus);
     }
 
     void CrackPasswordDlg::StartDownload(int which)
@@ -557,7 +577,7 @@ namespace PassBk
 
     void CrackPasswordDlg::OnCrackUpdate()
     {
-        auto st = m_cracker.GetStatus();
+        auto st = ActiveStatus();
         if (st.running && !m_cracking)
         {
             m_cracking = true;
@@ -595,7 +615,7 @@ namespace PassBk
 
     void CrackPasswordDlg::UpdateStatusUI()
     {
-        auto st = m_cracker.GetStatus();
+        auto st = ActiveStatus();
         std::wstring levelW = Utf8ToWide(st.levelText);
         SetDlgItemTextW(m_hDlg, IDC_CRACK_LBL_LEVEL, levelW.c_str());
 
@@ -612,7 +632,7 @@ namespace PassBk
         std::wstring eta = L"알 수 없음";
         if (m_startMode == JohnCracker::Mode::BruteForce && st.speedCps > 0)
         {
-            uint64_t total = m_cracker.GetTotalGuesses();
+            uint64_t total = ActiveTotalGuesses();
             if (total > st.guesses)
             {
                 uint64_t remain = total - st.guesses;
