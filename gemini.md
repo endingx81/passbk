@@ -87,6 +87,15 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.1.4.0. Setup: `PassBkSetup.exe` 2,957,069 bytes + `PassBkSetup.zip` 2,715,582 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 6c6f471, 태그 v1.1.4, 릴리즈 id 465967596 (에셋 2개).
 
+## v1.1.5 — 현재 자리 실시간 표시 + 속도 파싱 수정 (2026-12-02)
+- **증상 (사용자 보고)**: (1) "그래픽카드 이용한다고 안했어? 왜 CPU 사용율만 오르지?" (2) "현재 몇째 자리 검색 중인지 좀더 알려줘야지. 처음 설정한 사항 알려주는건데 무슨 소용이야" — "현재 수준"이 시작 설정("1자리부터")에서 안 바뀜.
+- **원인 (자리 표시)**: `BuildLevelText`는 시도 횟수(`guesses`)로 현재 자리를 계산하는데, `guesses`는 JtR 실시간 상태 줄의 `<N>g`(크랙된 개수)에서 왔고 크랙 중에는 항상 0이라 자리가 1에서 안 움직임. 더 근본적으로 **JtR은 파이프로 실행하면 실행 중 상태 줄을 아예 출력하지 않음** (20초간 raw 바이트 확인: 시작 4줄만 나오고 이후 무음). 그래서 상태 파싱만으로는 실시간 진행을 알 수 없음.
+- **수정 (자리 표시)**: 해시 형식별 속도 벤치마크(`john --test --format=PKZIP`, "Only one salt" 속도, 첫 실행 1회 ~6초, `%LOCALAPPDATA%\PassBk\John\rate_<format>.txt`에 캐시) + WorkerMain 루프에서 1초마다 `속도 x 경과 시간`으로 시도 횟수/현재 자리 재계산. `c/s` 파싱의 K/M/G 접미사("22053Kp/s")도 처리. 벤치마크 출력은 "22448K c/s"처럼 숫자와 c/s 사이에 공백이 있어 `ParseRateText`가 공백을 건너뛰게 수정 (처음엔 0을 반환해서 10M 기본값으로 떨어짐).
+- **검증 (PC GUI 자동화 테스트)**: 8자리 테스트 zip으로 35초 실행 → "현재 수준"이 5자리 → 6자리로 바뀌고 시도 횟수가 59M → 553M으로 증가 (속도 ~19.8M/s, 벤치마크 캐시 `rate_PKZIP.txt` = 1.9782e+07). 첫 실행은 벤치마크 때문에 시작이 ~6초 늦어짐 (이후 캐시 사용으로 즉시 시작).
+- **GPU 관련 (확인됨, 미구현)**: PC에 RTX 3090이 있고 JtR이 OpenCL 장치를 인식하지만, **JtR 1.9.1-ce에는 PKZIP(전통 ZipCrypto)용 GPU 포맷이 없음** (`ZIP-opencl`은 AES ZIP용 `$zip2$` 해시만 받고 `$pkzip$` 해시는 "No password hashes loaded"로 거부). 그래서 PKZIP은 CPU만 사용 가능하고 CPU 사용율이 오르는 게 정상. RAR/7z/AES-ZIP은 GPU 포맷(`rar-opencl`, `7z-opencl`, `ZIP-opencl`)이 있음. PKZIP GPU 경로는 hashcat(mode 17200) — 별도 도구 통합이 필요해 사용자 결정 대기.
+- **빌드**: PassBk.exe v1.1.5.0. Setup: `PassBkSetup.exe` 3,130,514 bytes + `PassBkSetup.zip` 2,888,394 bytes (프로젝트 폴더).
+- **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD 1c6d910, 태그 v1.1.5, 릴리즈 id 465985582 (에셋 2개).
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -102,3 +111,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - (2026-12-02) **"NO PASSWORD"를 진짜 암호로 착각했다.** JtR --show의 플레이스홀더 문자열인데, 파서가 콜론만 보고 암호로 받아들렸. 외부 도구 출력의 특수 문자열(플레이스홀더/요약)은 반드시 명시적으로 제외할 것.
 - **(v1.1.4) UTF-8 `std::string`을 `std::wstring(s.begin(), s.end())`로 바이트 단위 widening 하면 한글이 깨진다.** "현재 수준"이 깨진 글자로 나온 원인. `MultiByteToWideChar(CP_UTF8)`로 변환할 것 (`Utf8ToWide` 헬퍼). ASCII 전용(버전 태그, charset)은 widening이 무해하지만 UTF-8이 섞일 수 있는 문자열(찾은 암호, 시도 중인 암호, 레벨 텍스트)은 반드시 변환할 것.
 - **(v1.1.4) JtR 세션 파일(`ezcrack.rec`/`.log`)이 stale로 남으면 다음 찾기 실행이 "Crash recovery file is locked"으로 즉시 실패한다.** 이전 실행이 죽거나 끝난 뒤에도 세션 파일이 남아 있으면 `--session=ezcrack`이 exit 1로 실패하고 다이얼로그는 "비정상 종료" + 0개 시도를 보여준다. 새 찾기 시작(`Start()`) 전에 stale 세션 파일을 삭제할 것. `john.pot`은 건드리지 말 것 (크랙된 암호 DB).
+- **(v1.1.5) JtR 실시간 상태 줄의 `<N>g`는 크랙된 개수이지 시도 횟수가 아니다.** 크랙 중에는 0이라 `BuildLevelText(guesses)`가 항상 1자리를 반환. 시도 횟수는 속도 x 경과 시간으로 구할 것.
+- **(v1.1.5) JtR은 파이프로 실행하면 실행 중 상태 줄을 출력하지 않는다.** 20초간 raw 바이트를 읽어봐도 시작 4줄만 나오고 이후 무음. 실시간 진행 표시는 JtR 출력 파싱에 의존하면 안 되고, 벤치마크 속도 x 경과 시간으로 추정할 것. (`--status`도 .rec 파일이 체크포인트 때만 갱신돼서 stale함.)
+- **(v1.1.5) 벤치마크 출력은 "22448K c/s"처럼 숫자와 c/s 사이에 공백이 있다.** `ParseRateText`가 공백을 안 건너뛰면 0을 반환해서 기본값(10M)으로 떨어짐. 속도 파싱은 공백을 건너뛰고 K/M/G 접미사를 처리할 것.
+- **(v1.1.5) JtR 1.9.1-ce에는 PKZIP용 GPU 포맷이 없다.** `ZIP-opencl`은 AES ZIP(`$zip2$`)용이고 `$pkzip$` 해시는 안 받음. PKZIP GPU를 원하면 hashcat(mode 17200) 통합이 필요.
