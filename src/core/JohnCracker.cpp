@@ -11,6 +11,8 @@
 #include <vector>
 #include "HttpDownload.h"
 #include "SevenZipHelper.h"
+#include <objbase.h>
+#pragma comment(lib, "ole32.lib")
 
 namespace PassBk
 {
@@ -441,39 +443,322 @@ namespace PassBk
 
     namespace
     {
-        // Find a Python interpreter for office2john.py (Excel/Office hash
-        // extraction). Returns the command to run ("python", "py", or a full
-        // path), or empty when no Python is installed. office2john.py is a
-        // .py script (JtR ships no compiled office2john.exe), so the user's
-        // Python is required for .xlsx/.xls files.
-        std::wstring FindPython()
+        // ---- Native Office hash extraction (no Python) ----
+        // An encrypted Office file (.xlsx/.xls with a password) is an OLE
+        // compound document holding an "EncryptionInfo" stream. Windows'
+        // built-in StgOpenStorage reads that stream, so no Python and no
+        // custom CFB parser are needed. This mirrors JtR office2john.py
+        // (process_new_office + xml_metadata_parser) but in C++.
+        //
+        // Agile (Office 2010/2013, major 4 minor 4, flags 0x40): the
+        // EncryptionInfo payload (after the 8-byte version/flags header) is
+        // XML; the <p:encryptedKey> element carries spinCount, keyBits,
+        // saltSize, hashAlgorithm (SHA1 -> 2010, SHA512 -> 2013) and the
+        // base64 saltValue / encryptedVerifierHashInput /
+        // encryptedVerifierHashValue. Hash:
+        //   $office$*<ver>*<spin>*<keyBits>*<saltSize>*<saltHex>
+        //            *<verifierInputHex>*<verifierHashHex[0:64]>
+        // Office 2007 (CryptoAPI binary header): the payload is a binary
+        // header (headerLength + fields + CSPName) followed by the verifier.
+        // Hash:
+        //   $office$*2007*<verifierHashSize>*<keySize>*<saltSize>*<saltHex>
+        //            *<verifierHex>*<verifierHashHex[0:64]>
+        // Legacy .xls (RC4, no EncryptionInfo stream) is handled by
+        // ExtractOfficeHashRc4 below (Workbook FILEPASS record).
+
+        int B64Val(char c)
         {
-            // SearchPathW looks through the system search path (PATH).
-            // Return the full path so the later CreateProcess call does not
-            // depend on PATH staying the same.
-            wchar_t buf[MAX_PATH] = {};
-            if (SearchPathW(NULL, L"python.exe", NULL, MAX_PATH, buf, NULL) > 0)
-                return std::wstring(buf);
-            if (SearchPathW(NULL, L"py.exe", NULL, MAX_PATH, buf, NULL) > 0)
-                return std::wstring(buf);
-            wchar_t userProfile[MAX_PATH] = {};
-            if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH))
+            if (c >= 'A' && c <= 'Z') return c - 'A';
+            if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+            if (c >= '0' && c <= '9') return c - '0' + 52;
+            if (c == '+') return 62;
+            if (c == '/') return 63;
+            return -1;
+        }
+
+        std::vector<unsigned char> Base64Decode(const std::string& in)
+        {
+            std::vector<unsigned char> out;
+            int acc = 0, nbits = 0;
+            for (char c : in)
             {
-                std::wstring cand = std::wstring(userProfile) +
-                    L"\\anaconda3\\python.exe";
-                if (FileExists(cand)) return cand;
-                cand = std::wstring(userProfile) +
-                    L"\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
-                if (FileExists(cand)) return cand;
-                cand = std::wstring(userProfile) +
-                    L"\\AppData\\Local\\Programs\\Python\\Python311\\python.exe";
-                if (FileExists(cand)) return cand;
+                if (c == '=' || c == '\r' || c == '\n' || c == ' ' || c == '\t') continue;
+                int v = B64Val(c);
+                if (v < 0) continue;
+                acc = (acc << 6) | v;
+                nbits += 6;
+                if (nbits >= 8)
+                {
+                    nbits -= 8;
+                    out.push_back((unsigned char)((acc >> nbits) & 0xFF));
+                }
             }
-            if (FileExists(L"C:\\Python312\\python.exe"))
-                return L"C:\\Python312\\python.exe";
-            if (FileExists(L"C:\\Python311\\python.exe"))
-                return L"C:\\Python311\\python.exe";
-            return L"";
+            return out;
+        }
+
+        std::string HexEncode(const unsigned char* data, size_t len)
+        {
+            static const char* hexd = "0123456789abcdef";
+            std::string out;
+            out.reserve(len * 2);
+            for (size_t i = 0; i < len; ++i)
+            {
+                out.push_back(hexd[data[i] >> 4]);
+                out.push_back(hexd[data[i] & 0xF]);
+            }
+            return out;
+        }
+
+        // Read attr="value" from an XML element tag. Searches for
+        // attr="..." starting at (and after) tagPos. Returns false when
+        // the attribute is absent.
+        bool XmlAttr(const std::string& xml, size_t tagPos,
+            const char* attr, std::string& outVal)
+        {
+            std::string pat = std::string(attr) + "=\"";
+            size_t p = xml.find(pat, tagPos);
+            if (p == std::string::npos) return false;
+            size_t v0 = p + pat.size();
+            size_t v1 = xml.find('"', v0);
+            if (v1 == std::string::npos) return false;
+            outVal = xml.substr(v0, v1 - v0);
+            return true;
+        }
+
+        uint16_t ReadU16(const unsigned char* p)
+        {
+            return (uint16_t)(p[0] | (p[1] << 8));
+        }
+
+        uint32_t ReadU32(const unsigned char* p)
+        {
+            return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+        }
+
+        // Build the $office$ hash from an Agile EncryptionInfo payload.
+        // payload points just past the 8-byte version/flags header.
+        bool BuildAgileHash(const std::string& xml, std::string& outHash)
+        {
+            // The <p:encryptedKey ... /> element holds the parameters.
+            // (There is also a <keyData> saltValue; the encryptedKey one
+            // is the one that matters, so anchor the search on the
+            // encryptedKey element, not on the first saltValue.)
+            size_t ek = xml.find("encryptedKey");
+            if (ek == std::string::npos) return false;
+            // Skip the "<keyEncryptor" wrapper: find the element tag that
+            // actually carries spinCount.
+            size_t sc = xml.find("spinCount", ek);
+            if (sc == std::string::npos) return false;
+            std::string spin, saltSizeS, keyBitsS, hashAlg, saltB64,
+                verInB64, verHashB64;
+            if (!XmlAttr(xml, ek, "spinCount", spin)) return false;
+            if (!XmlAttr(xml, ek, "saltSize", saltSizeS)) return false;
+            if (!XmlAttr(xml, ek, "keyBits", keyBitsS)) return false;
+            if (!XmlAttr(xml, ek, "hashAlgorithm", hashAlg)) return false;
+            if (!XmlAttr(xml, ek, "saltValue", saltB64)) return false;
+            if (!XmlAttr(xml, ek, "encryptedVerifierHashInput", verInB64)) return false;
+            if (!XmlAttr(xml, ek, "encryptedVerifierHashValue", verHashB64)) return false;
+            int version = 0;
+            if (hashAlg == "SHA1") version = 2010;
+            else if (hashAlg == "SHA512") version = 2013;
+            else return false;
+            std::vector<unsigned char> salt = Base64Decode(saltB64);
+            std::vector<unsigned char> verIn = Base64Decode(verInB64);
+            std::vector<unsigned char> verHash = Base64Decode(verHashB64);
+            if (salt.empty() || verIn.empty() || verHash.empty()) return false;
+            std::string verHashHex = HexEncode(verHash.data(), verHash.size());
+            if (verHashHex.size() > 64) verHashHex = verHashHex.substr(0, 64);
+            outHash = "$office$*" + std::to_string(version) + "*" + spin +
+                "*" + keyBitsS + "*" + saltSizeS + "*" +
+                HexEncode(salt.data(), salt.size()) + "*" +
+                HexEncode(verIn.data(), verIn.size()) + "*" + verHashHex;
+            return true;
+        }
+
+        // Build the $office$ hash from an Office 2007 CryptoAPI binary
+        // EncryptionInfo payload (payload = bytes after the 8-byte header).
+        bool Build2007Hash(const unsigned char* p, size_t len, std::string& outHash)
+        {
+            if (len < 4) return false;
+            uint32_t headerLength = ReadU32(p);
+            size_t pos = 4;
+            // 8 x 4-byte fields follow (skipFlags, sizeExtra, algId,
+            // algHashId, keySize, providerType, unused, unused); the
+            // remaining headerLength bytes are the CSPName.
+            if (len < pos + 32) return false;
+            // keySize is the 5th field (offset 4 + 4*4 = 20 from payload).
+            uint32_t keySize = ReadU32(p + 20);
+            if (headerLength < 32) return false;
+            size_t cspLen = (size_t)headerLength - 32;
+            pos += 32;
+            if (len < pos + cspLen + 4 + 16 + 16 + 4) return false;
+            pos += cspLen;
+            uint32_t saltSize = ReadU32(p + pos); pos += 4;
+            if (saltSize != 16) return false;
+            if (len < pos + saltSize + 16 + 4) return false;
+            const unsigned char* salt = p + pos; pos += saltSize;
+            const unsigned char* verifier = p + pos; pos += 16;
+            uint32_t verifierHashSize = ReadU32(p + pos); pos += 4;
+            if (len < pos + verifierHashSize) return false;
+            const unsigned char* verifierHash = p + pos;
+            std::string vhHex = HexEncode(verifierHash, verifierHashSize);
+            if (vhHex.size() > 64) vhHex = vhHex.substr(0, 64);
+            outHash = "$office$*2007*" + std::to_string(verifierHashSize) +
+                "*" + std::to_string(keySize) + "*" +
+                std::to_string(saltSize) + "*" +
+                HexEncode(salt, saltSize) + "*" +
+                HexEncode(verifier, 16) + "*" + vhHex;
+            return true;
+        }
+    }
+
+    namespace
+    {
+        // Read an OLE stream by name via Windows structured storage.
+        // Returns false when the storage/stream cannot be opened.
+        bool ReadOleStream(IStorage* st, const wchar_t* name,
+            std::vector<unsigned char>& out)
+        {
+            IStream* s = NULL;
+            HRESULT hr = st->OpenStream(name, NULL,
+                STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s);
+            if (FAILED(hr) || !s) return false;
+            STATSTG stg = {};
+            if (FAILED(s->Stat(&stg, STATFLAG_NONAME)) ||
+                stg.cbSize.QuadPart == 0 || stg.cbSize.QuadPart > (ULONGLONG)16 * 1024 * 1024)
+            {
+                s->Release();
+                return false;
+            }
+            out.resize((size_t)stg.cbSize.QuadPart);
+            ULONG got = 0;
+            hr = s->Read(out.data(), (ULONG)out.size(), &got);
+            s->Release();
+            if (FAILED(hr) || got != out.size()) return false;
+            return true;
+        }
+
+        // Legacy .xls (RC4, no EncryptionInfo stream): scan the Workbook /
+        // Book stream for the FILEPASS record (BIFF type 0x2f) and extract
+        // the salt / verifier / verifierHash. Mirrors office2john.py
+        // find_rc4_passinfo_xls (simple RC4 header only; the CryptoAPI
+        // variant is rare for .xls and is not supported natively).
+        bool BuildRc4Hash(const std::vector<unsigned char>& wb, std::string& outHash)
+        {
+            size_t pos = 0;
+            while (pos + 4 <= wb.size())
+            {
+                uint16_t type = ReadU16(wb.data() + pos);
+                uint16_t len = ReadU16(wb.data() + pos + 2);
+                pos += 4;
+                if (pos + len > wb.size()) break;
+                if (type == 0x2f) // FILEPASS
+                {
+                    const unsigned char* d = wb.data() + pos;
+                    if (len == 4 || (len >= 6 && d[0] == 0 && d[1] == 0))
+                        return false; // XOR obfuscation, not a real password
+                    if (len >= 54 && d[0] == 1 && d[1] == 0 && d[2] == 1 &&
+                        d[3] == 0 && d[4] == 1 && d[5] == 0)
+                    {
+                        // Simple RC4 header: salt(16) verifier(16) hash(16)
+                        const unsigned char* salt = d + 6;
+                        const unsigned char* verifier = d + 22;
+                        const unsigned char* vhash = d + 38;
+                        outHash = "$oldoffice$0*" +
+                            HexEncode(salt, 16) + "*" +
+                            HexEncode(verifier, 16) + "*" +
+                            HexEncode(vhash, 16);
+                        return true;
+                    }
+                    return false; // CryptoAPI RC4 variant: not supported
+                }
+                pos += len;
+            }
+            return false;
+        }
+
+        // Native Office hash extraction (no Python, no office2john.py).
+        // Opens the OLE compound document with Windows structured storage,
+        // reads EncryptionInfo (Agile/2007) or, for legacy .xls, the
+        // Workbook FILEPASS record. Writes the clean hash to hashFile.
+        bool ExtractOfficeHashNative(const std::wstring& filePath,
+            const std::wstring& hashFile, std::wstring& outError)
+        {
+            HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+            bool coInit = SUCCEEDED(hr);
+            IStorage* st = NULL;
+            hr = StgOpenStorage(filePath.c_str(), NULL,
+                STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &st);
+            if (FAILED(hr) || !st)
+            {
+                if (coInit) CoUninitialize();
+                outError = L"Office 파일을 열 수 없습니다. 암호가 걸려 있지 않거나 OLE 형식이 아닙니다.";
+                return false;
+            }
+            std::string hash;
+            bool ok = false;
+            std::vector<unsigned char> enc;
+            if (ReadOleStream(st, L"EncryptionInfo", enc) && enc.size() >= 8)
+            {
+                uint16_t major = ReadU16(enc.data());
+                uint16_t minor = ReadU16(enc.data() + 2);
+                uint32_t flags = ReadU32(enc.data() + 4);
+                if (flags == 16)
+                {
+                    outError = L"외부 암호화 공급자를 사용하는 Office 파일은 지원하지 않습니다.";
+                }
+                else if (major == 4 && minor == 4)
+                {
+                    // Agile: XML payload after the 8-byte header.
+                    std::string xml((const char*)enc.data() + 8,
+                        enc.size() - 8);
+                    if (flags != 0x40)
+                        outError = L"Office 암호화 플래그가 Agile 형식과 일치하지 않습니다.";
+                    else if (BuildAgileHash(xml, hash))
+                        ok = true;
+                    else
+                        outError = L"Office Agile 해시를 읽을 수 없습니다 (지원하지 않는 해시/암호 알고리즘).";
+                }
+                else
+                {
+                    // Office 2007 CryptoAPI binary header.
+                    if (Build2007Hash(enc.data() + 8, enc.size() - 8, hash))
+                        ok = true;
+                    else
+                        outError = L"Office 2007 해시를 읽을 수 없습니다.";
+                }
+            }
+            if (!ok && outError.empty())
+            {
+                // Legacy .xls: no EncryptionInfo stream, look for FILEPASS.
+                std::vector<unsigned char> wb;
+                if (ReadOleStream(st, L"Workbook", wb) ||
+                    ReadOleStream(st, L"Book", wb))
+                {
+                    if (BuildRc4Hash(wb, hash))
+                        ok = true;
+                    else
+                        outError = L"구형 엑셀(RC4) 해시를 읽을 수 없습니다.";
+                }
+                else
+                {
+                    outError = L"Office 해시를 추출할 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
+                }
+            }
+            st->Release();
+            if (coInit) CoUninitialize();
+            if (!ok) return false;
+            std::ofstream f(hashFile, std::ios::binary | std::ios::trunc);
+            if (!f.is_open())
+            {
+                outError = L"해시 파일을 만들 수 없습니다: " + hashFile;
+                return false;
+            }
+            f.write(hash.data(), (std::streamsize)hash.size());
+            f << "\n";
+            f.close();
+            return true;
         }
     }
 
@@ -501,19 +786,10 @@ namespace PassBk
         }
         else if (ext == L".xlsx" || ext == L".xls")
         {
-            // Office (Excel): office2john.py is a Python script (JtR ships
-            // no compiled office2john.exe), so a Python interpreter is
-            // required. stdout carries the hash; stderr is discarded by
-            // RunCapture (same as zip2john).
-            std::wstring python = FindPython();
-            if (python.empty())
-            {
-                outError = L"엑셀 해시 추출에는 Python이 필요합니다. "
-                    L"Python을 설치한 뒤 다시 시도해 주세요.";
-                return false;
-            }
-            cmd = L"\"" + python + L"\" \"" + runDir +
-                L"\\office2john.py\" \"" + archivePath + L"\"";
+            // Office (Excel): native extraction via Windows structured
+            // storage (StgOpenStorage) -- no Python, no office2john.py.
+            // ExtractOfficeHashNative writes the hash file itself.
+            return ExtractOfficeHashNative(archivePath, hashFile, outError);
         }
         else
         {
@@ -532,32 +808,6 @@ namespace PassBk
         {
             outError = L"해시를 추출할 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
             return false;
-        }
-        if (ext == L".xlsx" || ext == L".xls")
-        {
-            // office2john prints "<file>:$office$*..." (or $oldoffice$ for
-            // legacy .xls). Keep only the "$office$..." / "$oldoffice$..."
-            // span: hashcat needs the bare hash, and JtR accepts it too.
-            size_t b = output.find("$office$");
-            if (b == std::string::npos) b = output.find("$oldoffice$");
-            if (b == std::string::npos)
-            {
-                outError = L"Office 해시를 추출할 수 없습니다. "
-                    L"암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
-                return false;
-            }
-            size_t e = output.find_first_of("\r\n", b);
-            std::string clean = output.substr(b,
-                e == std::string::npos ? std::string::npos : e - b);
-            while (!clean.empty() &&
-                (clean.back() == ' ' || clean.back() == '\t'))
-                clean.pop_back();
-            if (clean.empty())
-            {
-                outError = L"Office 해시를 추출할 수 없습니다.";
-                return false;
-            }
-            output = clean + "\n";
         }
         std::ofstream f(hashFile, std::ios::binary | std::ios::trunc);
         if (!f.is_open())
