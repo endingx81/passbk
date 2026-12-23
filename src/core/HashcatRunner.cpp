@@ -137,6 +137,154 @@ namespace PassBk
             return !outPassword.empty();
         }
 
+        // Is this sample valid UTF-8 containing Hangul? UTF-8 and CP949
+        // encode Hangul with completely different byte patterns, so they
+        // are told apart by strict UTF-8 validation: CP949 Hangul bytes
+        // are (almost) never valid UTF-8, and UTF-8 Hangul decodes to
+        // Hangul code points. Pure ASCII is valid in both and needs no
+        // conversion. `truncated` allows a sample cut mid-sequence.
+        bool IsUtf8KoreanSample(const std::string& sample, bool truncated)
+        {
+            size_t i = 0;
+            // Skip a UTF-8 BOM.
+            if (sample.size() >= 3 &&
+                (unsigned char)sample[0] == 0xEF &&
+                (unsigned char)sample[1] == 0xBB &&
+                (unsigned char)sample[2] == 0xBF)
+                i = 3;
+            int hangul = 0;
+            while (i < sample.size())
+            {
+                unsigned char c = (unsigned char)sample[i];
+                if (c < 0x80) { ++i; continue; }
+                int len = 0;
+                uint32_t cp = 0;
+                if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+                else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+                else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
+                else return false; // invalid lead byte: not UTF-8
+                if (i + (size_t)len > sample.size())
+                    return truncated && hangul > 0;
+                for (int k = 1; k < len; ++k)
+                {
+                    unsigned char cc = (unsigned char)sample[i + k];
+                    if ((cc & 0xC0) != 0x80) return false;
+                    cp = (cp << 6) | (cc & 0x3F);
+                }
+                // Reject overlong forms, surrogates and out-of-range.
+                if ((len == 2 && cp < 0x80) ||
+                    (len == 3 && cp < 0x800) ||
+                    (len == 4 && cp < 0x10000) ||
+                    cp > 0x10FFFF ||
+                    (cp >= 0xD800 && cp <= 0xDFFF))
+                    return false;
+                if ((cp >= 0xAC00 && cp <= 0xD7A3) || // Hangul syllables
+                    (cp >= 0x1100 && cp <= 0x11FF) || // Hangul jamo
+                    (cp >= 0x3130 && cp <= 0x318F))   // compat jamo
+                    ++hangul;
+                i += (size_t)len;
+            }
+            return hangul > 0;
+        }
+
+        // One UTF-8 wordlist line -> CP949 (CP_ACP) bytes, the encoding
+        // EasyCrypt hashed. Returns false when the line is not valid
+        // UTF-8 or has characters CP949 cannot represent; the caller
+        // then keeps the original line.
+        bool Utf8LineToAcp(const std::string& line, std::string& out)
+        {
+            bool ascii = true;
+            for (unsigned char c : line)
+                if (c >= 0x80) { ascii = false; break; }
+            if (ascii) { out = line; return true; }
+            int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                line.c_str(), (int)line.size(), NULL, 0);
+            if (wn <= 0) return false;
+            std::wstring wide((size_t)wn, L'\0');
+            if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                    line.c_str(), (int)line.size(), wide.data(), wn) != wn)
+                return false;
+            BOOL usedDefault = FALSE;
+            int an = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS,
+                wide.c_str(), wn, NULL, 0, NULL, &usedDefault);
+            if (an <= 0 || usedDefault) return false;
+            out.assign((size_t)an, '\0');
+            if (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS,
+                    wide.c_str(), wn, out.data(), an, NULL,
+                    &usedDefault) != an || usedDefault)
+                return false;
+            return true;
+        }
+
+        // EasyCrypt wordlist preparation (v1.3.8): if the wordlist is a
+        // UTF-8 Korean text file (the Notepad default), hashcat would
+        // try UTF-8 bytes and never match a Korean password, which
+        // EasyCrypt hashed as CP949. Detect that from a sample and
+        // convert the whole file to a CP949 temp copy. CP949/ASCII
+        // wordlists are used as-is. On success outEffective is the path
+        // to hand to hashcat and outConverted says whether a temp copy
+        // was made (caller deletes it after the run).
+        bool PrepareEzcWordlist(const std::wstring& src,
+            const std::wstring& tempPath, std::wstring& outEffective,
+            bool& outConverted, std::wstring& outError)
+        {
+            outEffective = src;
+            outConverted = false;
+            std::ifstream in(src, std::ios::binary);
+            if (!in)
+            {
+                outError = L"사전 파일을 열 수 없습니다.";
+                return false;
+            }
+            const size_t kSampleSize = 1024 * 1024;
+            std::string sample(kSampleSize, '\0');
+            in.read(sample.data(), (std::streamsize)kSampleSize);
+            sample.resize((size_t)in.gcount());
+            bool truncated = in.gcount() == (std::streamsize)kSampleSize &&
+                in.peek() != EOF;
+            bool hasBom = sample.size() >= 3 &&
+                (unsigned char)sample[0] == 0xEF &&
+                (unsigned char)sample[1] == 0xBB &&
+                (unsigned char)sample[2] == 0xBF;
+            if (!hasBom && !IsUtf8KoreanSample(sample, truncated))
+                return true; // CP949 or ASCII: use as-is
+
+            in.clear();
+            in.seekg(0);
+            std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+            if (!out)
+            {
+                outError = L"변환한 사전 파일을 만들 수 없습니다.";
+                return false;
+            }
+            std::string line;
+            bool first = true;
+            while (std::getline(in, line))
+            {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (first && line.size() >= 3 &&
+                    (unsigned char)line[0] == 0xEF &&
+                    (unsigned char)line[1] == 0xBB &&
+                    (unsigned char)line[2] == 0xBF)
+                    line.erase(0, 3);
+                first = false;
+                std::string converted;
+                if (Utf8LineToAcp(line, converted))
+                    out << converted << '\n';
+                else
+                    out << line << '\n'; // keep unconvertible lines raw
+            }
+            out.close();
+            if (!out.good())
+            {
+                outError = L"변환한 사전 파일을 쓰는 데 실패했습니다.";
+                return false;
+            }
+            outEffective = tempPath;
+            outConverted = true;
+            return true;
+        }
+
         std::wstring GetPassBkDataDirHc()
         {
             wchar_t localApp[MAX_PATH] = {};
@@ -706,6 +854,19 @@ namespace PassBk
     void HashcatRunner::WorkerMain()
     {
         auto startTime = std::chrono::steady_clock::now();
+        // Delete the converted temp wordlist (if any) on every exit path.
+        struct TempWordlistCleanup
+        {
+            std::wstring* path;
+            ~TempWordlistCleanup()
+            {
+                if (path && !path->empty())
+                {
+                    DeleteFileW(path->c_str());
+                    path->clear();
+                }
+            }
+        } tempCleanup{ &m_tempWordlist };
         std::wstring err;
         // Clean hash -> %TEMP%\passbk_hashcat.hash (hashcat wants only the
         // "$pkzip$...$/pkzip$" line, no filename prefix or JtR fields).
@@ -735,6 +896,41 @@ namespace PassBk
             if (m_onStatus) m_onStatus();
             return;
         }
+        // EasyCrypt + wordlist: auto-detect a UTF-8 Korean dictionary
+        // and convert it to CP949, the bytes EasyCrypt hashed (v1.3.8).
+        std::wstring effectiveWordlist = m_wordlistPath;
+        if (m_isEzc && m_mode == Mode::Wordlist)
+        {
+            wchar_t tempPath[MAX_PATH] = {};
+            GetTempPathW(MAX_PATH, tempPath);
+            m_tempWordlist = std::wstring(tempPath) +
+                L"passbk_ezc_wordlist.txt";
+            bool converted = false;
+            std::wstring wlErr;
+            if (!PrepareEzcWordlist(m_wordlistPath, m_tempWordlist,
+                    effectiveWordlist, converted, wlErr))
+            {
+                std::lock_guard<std::mutex> lk(m_statusMutex);
+                m_status.error = wlErr;
+                m_status.finished = true;
+                m_status.running = false;
+                if (m_onStatus) m_onStatus();
+                return;
+            }
+            if (converted)
+            {
+                std::lock_guard<std::mutex> lk(m_statusMutex);
+                m_status.levelText =
+                    "UTF-8 한글 사전을 CP949로 변환했습니다";
+                m_status.statusText =
+                    "UTF-8 한글 사전을 CP949로 변환했습니다";
+                if (m_onStatus) m_onStatus();
+            }
+            else
+            {
+                m_tempWordlist.clear(); // nothing to clean up
+            }
+        }
         // Session dir (restore/log files live here, keyed by --session).
         m_sessionDir = GetHashcatDir() + L"\\session";
         EnsureDirHc(m_sessionDir);
@@ -747,7 +943,7 @@ namespace PassBk
         if (m_mode == Mode::Wordlist)
         {
             cmd += L" -a 0 " + QuoteArg(m_cleanHashFile) + L" " +
-                QuoteArg(m_wordlistPath);
+                QuoteArg(effectiveWordlist);
         }
         else
         {

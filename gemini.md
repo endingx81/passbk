@@ -176,6 +176,12 @@ John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP
 - **검증**: 콘솔 하네스 2종 전부 PASS — 합성 .ezc(숫자 무차별 대입, 콜론 든 암호 사전 탐색, 빈 파일, 5MB, 틀린 암호, 손상 파일, 기존 파일 비덮어쓰기) + 실제 EasyCrypt 2.4.8 샘플(영문/한글 암호, CP949 사전). GUI 자동화: .ezc로 열면 "EasyCrypt 암호해제" 버튼만 보이고, 무차별 대입→암호 찾음→버튼 활성화→클릭→원본 바이트 일치→창 닫으면 프로세스 종료까지 확인.
 - **빌드**: PassBk.exe 614,400 bytes v1.3.7.0 (경고 0/오류 0). Setup `dist\PassBk_v1.3.7_Setup.exe` 1,456,110 bytes + zip 1,230,021 bytes. programs 수동 업로드 + 카드/versions.json 갱신 + 구버전 삭제, 라이브 200·크기·SHA-256 일치 확인.
 
+## v1.3.8 — UTF-8 한글 사전 자동 인식·변환 (2026-12-23)
+- **요청**: 한글 사전이 CP949여야 한다는 안내에 사용자가 "자동으로 인식할수있어? 한글파일인지? 형식이 틀리지?"라고 물음.
+- **방식**: .ezc 사전 탐색 시작 시 사전 파일 앞 1MB를 샘플링해 엄격한 UTF-8 검증 + 한글 코드포인트 존재로 UTF-8 한글 사전을 판정 (CP949 한글 바이트는 거의 항상 UTF-8 검증에 실패하고, UTF-8 한글은 한글 코드포인트로 디코딩됨. ASCII는 양쪽 동일이라 변환 불필요). UTF-8 한글이면 전체 파일을 CP949 임시 사본(`%TEMP%\passbk_ezc_wordlist.txt`)으로 변환해 hashcat에 넘기고, 끝나면 삭제. CP949/ASCII 사전은 그대로 사용. 변환 불가 줄은 원본 유지.
+- **검증**: 실제 EasyCrypt 한글 암호 샘플을 UTF-8 사전 / UTF-8 BOM 사전 / CP949 사전 세 가지로 전부 찾고 복호화 바이트 일치 확인.
+- **빌드**: PassBk.exe 622,080 bytes v1.3.8.0. Setup `dist\PassBk_v1.3.8_Setup.exe` 1,460,095 bytes + zip 1,234,034 bytes. programs 수동 업로드(chmod 644 포함) + 카드/versions.json 갱신 + 구버전 삭제, 라이브 해시 일치 확인.
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.

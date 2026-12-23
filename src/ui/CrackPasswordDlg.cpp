@@ -571,7 +571,7 @@ namespace PassBk
             break;
         }
         case IDC_CRACK_BTN_APP_UPDATE:
-            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.7");
+            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.8");
             break;
         case IDC_CRACK_BTN_CLOSE:
         case IDCANCEL:

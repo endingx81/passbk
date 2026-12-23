@@ -86,6 +86,8 @@ namespace PassBk
         std::wstring m_cleanHashFile;
         int m_hashcatMode = 0; // PKZIP 17200-17225 / Office 9500-9800 / Ezc 1710
         bool m_isEzc = false;  // EasyCrypt hash: mode 1710 + --hex-salt
+        std::wstring m_tempWordlist; // UTF-8 Korean wordlist converted to
+                                     // CP949 for .ezc (deleted after run)
         Mode m_mode = Mode::Wordlist;
         std::wstring m_wordlistPath;
         std::string m_charset;
