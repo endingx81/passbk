@@ -1,7 +1,7 @@
 # PassBk — gemini.md
 
 암호 해제 전용 프로그램 (EasyZip에서 분리, 2026-12-02).
-John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP/RAR/7z/PDF/Excel/EasyCrypt(.ezc) 암호를 찾는다.
+John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP/RAR/7z/PDF/Excel/PowerPoint/Word/EasyCrypt(.ezc) 암호를 찾는다.
 
 ## 최우선 원칙
 1. **코딩 전 계획 먼저 제시** — 수정 전에 무엇을 바꿀지 사용자에게 먼저 설명한다.
@@ -181,6 +181,12 @@ John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP
 - **방식**: .ezc 사전 탐색 시작 시 사전 파일 앞 1MB를 샘플링해 엄격한 UTF-8 검증 + 한글 코드포인트 존재로 UTF-8 한글 사전을 판정 (CP949 한글 바이트는 거의 항상 UTF-8 검증에 실패하고, UTF-8 한글은 한글 코드포인트로 디코딩됨. ASCII는 양쪽 동일이라 변환 불필요). UTF-8 한글이면 전체 파일을 CP949 임시 사본(`%TEMP%\passbk_ezc_wordlist.txt`)으로 변환해 hashcat에 넘기고, 끝나면 삭제. CP949/ASCII 사전은 그대로 사용. 변환 불가 줄은 원본 유지.
 - **검증**: 실제 EasyCrypt 한글 암호 샘플을 UTF-8 사전 / UTF-8 BOM 사전 / CP949 사전 세 가지로 전부 찾고 복호화 바이트 일치 확인.
 - **빌드**: PassBk.exe 622,080 bytes v1.3.8.0. Setup `dist\PassBk_v1.3.8_Setup.exe` 1,460,095 bytes + zip 1,234,034 bytes. programs 수동 업로드(chmod 644 포함) + 카드/versions.json 갱신 + 구버전 삭제, 라이브 해시 일치 확인.
+
+## v1.3.9 — PowerPoint(.pptx)/Word(.docx) 암호 찾기 (2026-12-23)
+- **요청**: "ppt파일도 암호 걸수있나?" → "pptx랑 docx도 PassBk에 넣어줘".
+- **방식**: pptx/docx는 엑셀과 같은 Office 암호화(MS-OFFCRYPTO Agile / ECMA-376 Standard)라 기존 네이티브 해시 추출(`ExtractOfficeHashNative`)과 복호화(`DecryptOfficeFile`)를 확장자만 넓혀 재사용. 결과 버튼은 파일 종류별로 "PPT 암호 해제"/"Word 암호 해제"/"엑셀 암호 해제"로 표시, 출력은 `<stem>_암호해제.pptx/.docx`. 엑셀 보호 해제 버튼은 .xlsx 전용 그대로.
+- **검증**: msoffcrypto로 암호(12345) 건 pptx/docx 테스트 파일(평문 7.7KB — 4096바이트 이하 페이로드 OLE 손상 함정 회피) → 해시 추출 `$office$*201...` → 사전 탐색(GPU)으로 암호 찾음 → 복호화 바이트 일치, 틀린 암호 거부까지 전부 PASS. GUI: pptx로 열면 "PPT 암호 해제" 버튼만 표시 확인.
+- **빌드**: PassBk.exe 623,616 bytes v1.3.9.0. Setup `dist\PassBk_v1.3.9_Setup.exe` 1,460,869 bytes + zip 1,234,747 bytes. programs 수동 업로드(chmod 644 포함) + 카드/versions.json 갱신 + 구버전 삭제, 라이브 해시 일치 확인.
 
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**

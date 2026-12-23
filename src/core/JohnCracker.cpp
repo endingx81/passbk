@@ -1542,16 +1542,22 @@ namespace PassBk
         std::wstring& outError)
     {
         outNewPath.clear();
-        if (LowerExt(filePath) != L".xlsx")
+        // .xlsx/.pptx/.docx all use the same Office encryption
+        // (MS-OFFCRYPTO Agile / ECMA-376 Standard), so one decrypt
+        // path covers Excel, PowerPoint and Word (v1.3.9).
+        std::wstring ext = LowerExt(filePath);
+        if (ext != L".xlsx" && ext != L".pptx" && ext != L".docx")
         {
-            outError = L"구형 .xls 파일은 암호 해제를 지원하지 않습니다. .xlsx 파일만 가능합니다.";
+            outError = (ext == L".xls")
+                ? L"구형 .xls 파일은 암호 해제를 지원하지 않습니다. .xlsx 파일만 가능합니다."
+                : L"엑셀(.xlsx)/파워포인트(.pptx)/워드(.docx) 파일만 암호 해제가 가능합니다.";
             return false;
         }
-        // Output: "<stem>_암호해제.xlsx" next to the original.
+        // Output: "<stem>_암호해제<ext>" next to the original.
         size_t dot = filePath.find_last_of(L'.');
         std::wstring stem = (dot == std::wstring::npos)
             ? filePath : filePath.substr(0, dot);
-        std::wstring newPath = stem + L"_암호해제.xlsx";
+        std::wstring newPath = stem + L"_암호해제" + ext;
         // Office derives the key from the password as UTF-16LE bytes.
         std::vector<unsigned char> pwUtf16 = Utf8ToUtf16LE(password);
         if (pwUtf16.empty())
@@ -1633,11 +1639,12 @@ namespace PassBk
         st->Release();
         if (coInit) CoUninitialize();
         if (!ok) return false;
-        // Sanity check: the decrypted payload must be a ZIP (an .xlsx).
+        // Sanity check: the decrypted payload must be a ZIP
+        // (.xlsx/.pptx/.docx are all ZIP packages).
         if (plain.size() < 4 || plain[0] != 'P' || plain[1] != 'K' ||
             plain[2] != 0x03 || plain[3] != 0x04)
         {
-            outError = L"복호화 결과가 올바른 엑셀 파일이 아닙니다. 암호가 맞지 않을 수 있습니다.";
+            outError = L"복호화 결과가 올바른 Office 파일이 아닙니다. 암호가 맞지 않을 수 있습니다.";
             return false;
         }
         std::ofstream f(newPath, std::ios::binary | std::ios::trunc);
@@ -2141,16 +2148,18 @@ namespace PassBk
             cmd = L"\"" + GetPerlDir() + L"\\portableshell.bat\" \"" +
                 runDir + L"\\" + tool + L"\" \"" + archivePath + L"\"";
         }
-        else if (ext == L".xlsx" || ext == L".xls")
+        else if (ext == L".xlsx" || ext == L".xls" ||
+                 ext == L".pptx" || ext == L".docx")
         {
-            // Office (Excel): native extraction via Windows structured
-            // storage (StgOpenStorage) -- no Python, no office2john.py.
-            // ExtractOfficeHashNative writes the hash file itself.
+            // Office (Excel/PowerPoint/Word): native extraction via
+            // Windows structured storage (StgOpenStorage) -- no Python,
+            // no office2john.py. ExtractOfficeHashNative writes the
+            // hash file itself.
             return ExtractOfficeHashNative(archivePath, hashFile, outError);
         }
         else
         {
-            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/엑셀/EasyCrypt만 가능).";
+            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/엑셀/파워포인트/워드/EasyCrypt만 가능).";
             return false;
         }
 

@@ -41,8 +41,8 @@ namespace PassBk
         void RefreshWordlistCombo();
         void UpdateModeControls();
         void UpdateUnprotectButton(); // enabled only for .xlsx files
-        void UpdateResultButtons(); // extract vs unlock (Excel / EasyCrypt)
-        bool IsExcelFile() const; // .xlsx / .xls by extension
+        void UpdateResultButtons(); // extract vs unlock (Office / EasyCrypt)
+        bool IsOfficeFile() const; // .xlsx/.xls/.pptx/.docx by extension
         bool IsEzcFile() const; // .ezc (EasyCrypt) by extension
         void UpdateStatusUI();
         void SetStatusText(const std::wstring& text);

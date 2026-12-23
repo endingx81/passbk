@@ -214,7 +214,7 @@ namespace PassBk
         UpdateModeControls();
         UpdateJtrVersionLabel();
         SetTimer(m_hDlg, CRACK_TIMER_ID, 1000, NULL);
-        SetStatusText(IsEzcFile()
+        SetStatusText((IsEzcFile() || IsOfficeFile())
             ? L"시작을 누르면 hashcat(GPU)을 준비합니다 (첫 사용 시 다운로드)."
             : L"시작을 누르면 John the Ripper를 준비합니다 (첫 사용 시 다운로드).");
         UpdateStatusUI();
@@ -286,7 +286,7 @@ namespace PassBk
             ext == L".xlsx" && !m_cracking);
     }
 
-    bool CrackPasswordDlg::IsExcelFile() const
+    bool CrackPasswordDlg::IsOfficeFile() const
     {
         std::wstring ext;
         size_t dot = m_archivePath.find_last_of(L'.');
@@ -295,7 +295,8 @@ namespace PassBk
             ext = m_archivePath.substr(dot);
             for (auto& c : ext) c = towlower(c);
         }
-        return ext == L".xlsx" || ext == L".xls";
+        return ext == L".xlsx" || ext == L".xls" ||
+               ext == L".pptx" || ext == L".docx";
     }
 
     bool CrackPasswordDlg::IsEzcFile() const
@@ -313,13 +314,29 @@ namespace PassBk
     void CrackPasswordDlg::UpdateResultButtons()
     {
         // Result action depends on the file type: archives get
-        // "extract with this password", Excel files get "unlock the
+        // "extract with this password", Office files get "unlock the
         // password" (decrypt to an unprotected copy), EasyCrypt files
         // get "unlock" (decrypt back to the original file). Only one
         // of the three buttons is visible at a time, in the same slot.
         // (v1.3.5: an Excel file must never offer "extract".
-        //  v1.3.7: same for EasyCrypt -- 7za cannot open .ezc.)
-        bool excel = IsExcelFile();
+        //  v1.3.7: same for EasyCrypt -- 7za cannot open .ezc.
+        //  v1.3.9: PowerPoint/Word share the Excel unlock button,
+        //  relabeled per file type.)
+        bool excel = IsOfficeFile();
+        {
+            std::wstring ext;
+            size_t dot = m_archivePath.find_last_of(L'.');
+            if (dot != std::wstring::npos)
+            {
+                ext = m_archivePath.substr(dot);
+                for (auto& c : ext) c = towlower(c);
+            }
+            const wchar_t* label = L"엑셀 암호 해제";
+            if (ext == L".pptx") label = L"PPT 암호 해제";
+            else if (ext == L".docx") label = L"Word 암호 해제";
+            SetWindowTextW(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
+                label);
+        }
         bool ezc = IsEzcFile();
         ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
             (!excel && !ezc) ? SW_SHOW : SW_HIDE);
@@ -346,7 +363,7 @@ namespace PassBk
             wchar_t file[MAX_PATH] = {};
             OPENFILENAMEW ofn = { sizeof(ofn) };
             ofn.hwndOwner = m_hDlg;
-            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.ezc)\0*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.ezc\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Excel (*.xlsx;*.xls)\0*.xlsx;*.xls\0EasyCrypt (*.ezc)\0*.ezc\0모든 파일 (*.*)\0*.*\0";
+            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.pptx;*.docx;*.ezc)\0*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.pptx;*.docx;*.ezc\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Excel (*.xlsx;*.xls)\0*.xlsx;*.xls\0PowerPoint (*.pptx)\0*.pptx\0Word (*.docx)\0*.docx\0EasyCrypt (*.ezc)\0*.ezc\0모든 파일 (*.*)\0*.*\0";
             ofn.lpstrFile = file;
             ofn.nMaxFile = MAX_PATH;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -481,15 +498,16 @@ namespace PassBk
         }
         case IDC_CRACK_BTN_UNLOCK_EXCEL:
         {
-            // Excel open-password removal (v1.3.5): decrypt the file with
-            // the found password and save "<stem>_암호해제.xlsx".
+            // Office open-password removal (v1.3.5 Excel, v1.3.9
+            // PowerPoint/Word): decrypt the file with the found
+            // password and save "<stem>_암호해제<ext>".
             // .xls (legacy RC4) is not supported by DecryptOfficeFile.
             auto st = ActiveStatus();
             if (!st.found || !m_found || m_archivePath.empty()) break;
             std::string pw = st.foundPassword;
             std::wstring newPath, err;
             EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL), FALSE);
-            SetStatusText(L"엑셀 암호 해제 중...");
+            SetStatusText(L"암호 해제 중...");
             bool ok = JohnCracker::DecryptOfficeFile(m_archivePath, pw,
                 newPath, err);
             UpdateResultButtons();
@@ -571,7 +589,7 @@ namespace PassBk
             break;
         }
         case IDC_CRACK_BTN_APP_UPDATE:
-            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.8");
+            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.9");
             break;
         case IDC_CRACK_BTN_CLOSE:
         case IDCANCEL:
