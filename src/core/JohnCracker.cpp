@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <cstdint>
@@ -1657,16 +1658,477 @@ namespace PassBk
         return true;
     }
 
+    // ---- EasyCrypt (.ezc) password recovery + unlock (v1.3.7) ----
+    // Format (verified against EasyCrypt 2.4.4.8 output, same analysis as
+    // EasyZip's EzcEngine):
+    //   [0..6]     "EZC" + version bytes (2,4,4,8)
+    //   [59..66]   obfuscated "%08X" CRC32 check value
+    //   [67..82]   IV (16 random bytes)
+    //   [83..98]   salt (16 random bytes)
+    //   [99..162]  SHA-512(password in CP_ACP || salt)
+    //   [163..]    AES-256-CBC ciphertext, key = hash[0..31], PKCS#7
+    //              padding (empty plaintext produces no ciphertext block)
+    //   [last 32]  AES-256-CBC(key, IV, SHA-1(plaintext) + PKCS#7 padding)
+    // The stored SHA-512 is a plain salted hash, so password recovery is
+    // hashcat mode 1710 (sha512($pass.$salt)) on the GPU with --hex-salt;
+    // ExtractHash writes it as "$ezc$<sha512hex>:<salthex>" and
+    // HashcatRunner strips the marker. There is no JtR fallback for this
+    // hash (the salt is random binary, not text), so .ezc cracking
+    // requires hashcat.
+
+    namespace
+    {
+        constexpr uint64_t kEzcHeaderSize = 163;
+        constexpr uint64_t kEzcTrailerSize = 32;
+        constexpr uint64_t kEzcOverhead = kEzcHeaderSize + kEzcTrailerSize;
+
+        struct EzcHeaderInfo
+        {
+            unsigned char checkField[8] = {};
+            unsigned char iv[16] = {};
+            unsigned char salt[16] = {};
+            unsigned char passwordHash[64] = {};
+            uint64_t cipherSize = 0;
+            unsigned char trailer[32] = {};
+        };
+
+        // CRC32 (zlib polynomial), chained like EasyCrypt does.
+        uint32_t EzcCrc32Update(uint32_t crc, const unsigned char* data,
+            size_t len)
+        {
+            static const std::array<uint32_t, 256> table = [] {
+                std::array<uint32_t, 256> t = {};
+                for (uint32_t n = 0; n < 256; ++n)
+                {
+                    uint32_t c = n;
+                    for (int k = 0; k < 8; ++k)
+                        c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+                    t[n] = c;
+                }
+                return t;
+            }();
+            uint32_t c = crc ^ 0xFFFFFFFFu;
+            for (size_t i = 0; i < len; ++i)
+                c = table[(c ^ data[i]) & 0xFF] ^ (c >> 8);
+            return c ^ 0xFFFFFFFFu;
+        }
+
+        // EasyCrypt stores sprintf("%08X", crc) at offset 59 after a
+        // rolling XOR obfuscation. This is the exact inverse.
+        bool EzcDecodeCheckField(const unsigned char field[8],
+            uint32_t& outCrc)
+        {
+            unsigned char b[8];
+            memcpy(b, field, 8);
+            int32_t edx = static_cast<int32_t>(b[0] * 0xCE6Du - 0x1A32B988u);
+            b[0] ^= 0x1C;
+            for (int i = 1; i < 8; ++i)
+            {
+                // The rolling state advances on the encoded byte.
+                unsigned char encoded = b[i];
+                b[i] ^= static_cast<unsigned char>(edx >> 8);
+                if (i < 7)
+                {
+                    uint32_t eax = static_cast<uint32_t>(encoded) +
+                        static_cast<uint32_t>(edx);
+                    edx = static_cast<int32_t>(eax * 0xCE6Du + 0x58BFu);
+                }
+            }
+            uint32_t value = 0;
+            for (int i = 0; i < 8; ++i)
+            {
+                value <<= 4;
+                if (b[i] >= '0' && b[i] <= '9')
+                    value |= static_cast<uint32_t>(b[i] - '0');
+                else if (b[i] >= 'A' && b[i] <= 'F')
+                    value |= static_cast<uint32_t>(b[i] - 'A' + 10);
+                else
+                    return false;
+            }
+            outCrc = value;
+            return true;
+        }
+
+        bool EzcReadExact(HANDLE hFile, void* buf, DWORD len)
+        {
+            DWORD done = 0;
+            return ReadFile(hFile, buf, len, &done, NULL) && done == len;
+        }
+
+        // Parses and validates the fixed header/trailer. The file handle
+        // is left positioned at the start of the ciphertext (offset 163).
+        bool EzcReadHeader(HANDLE hFile, EzcHeaderInfo& header,
+            std::wstring& outError)
+        {
+            LARGE_INTEGER fileSize = {};
+            if (!GetFileSizeEx(hFile, &fileSize) ||
+                fileSize.QuadPart < static_cast<LONGLONG>(kEzcOverhead) ||
+                ((static_cast<uint64_t>(fileSize.QuadPart) - kEzcOverhead) % 16) != 0)
+            {
+                outError = L"EasyCrypt(.ezc) 파일이 아니거나 파일이 손상되었습니다.";
+                return false;
+            }
+            header.cipherSize =
+                static_cast<uint64_t>(fileSize.QuadPart) - kEzcOverhead;
+
+            unsigned char head[kEzcHeaderSize] = {};
+            LARGE_INTEGER zero = {};
+            if (!SetFilePointerEx(hFile, zero, NULL, FILE_BEGIN) ||
+                !EzcReadExact(hFile, head, static_cast<DWORD>(kEzcHeaderSize)))
+            {
+                outError = L"파일을 읽을 수 없습니다.";
+                return false;
+            }
+            if (head[0] != 'E' || head[1] != 'Z' || head[2] != 'C')
+            {
+                outError = L"EasyCrypt(.ezc) 파일이 아닙니다.";
+                return false;
+            }
+            // EasyCrypt itself accepts major versions 2 and 3 only.
+            int major = head[3] & 0x0F;
+            if (major < 2 || major > 3)
+            {
+                outError = L"지원하지 않는 EasyCrypt 버전의 파일입니다.";
+                return false;
+            }
+            memcpy(header.checkField, head + 59, 8);
+            memcpy(header.iv, head + 67, 16);
+            memcpy(header.salt, head + 83, 16);
+            memcpy(header.passwordHash, head + 99, 64);
+
+            LARGE_INTEGER trailerPos = {};
+            trailerPos.QuadPart =
+                static_cast<LONGLONG>(kEzcHeaderSize + header.cipherSize);
+            if (!SetFilePointerEx(hFile, trailerPos, NULL, FILE_BEGIN) ||
+                !EzcReadExact(hFile, header.trailer,
+                    static_cast<DWORD>(kEzcTrailerSize)))
+            {
+                outError = L"파일을 읽을 수 없습니다.";
+                return false;
+            }
+            LARGE_INTEGER cipherPos = {};
+            cipherPos.QuadPart = static_cast<LONGLONG>(kEzcHeaderSize);
+            if (!SetFilePointerEx(hFile, cipherPos, NULL, FILE_BEGIN))
+            {
+                outError = L"파일을 읽을 수 없습니다.";
+                return false;
+            }
+            return true;
+        }
+
+        // Streaming AES-256-CBC decryptor (BCrypt). Unlike AesCbcDecrypt
+        // above (one-shot, key rebuilt per call), the key object is kept
+        // so a large .ezc can be decrypted chunk by chunk.
+        struct EzcAesKey
+        {
+            BCRYPT_ALG_HANDLE alg = NULL;
+            BCRYPT_KEY_HANDLE key = NULL;
+            std::vector<unsigned char> keyObject;
+
+            ~EzcAesKey()
+            {
+                if (key) BCryptDestroyKey(key);
+                if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+            }
+
+            bool Init(const unsigned char keyBytes[32])
+            {
+                if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM,
+                        NULL, 0) != 0)
+                    return false;
+                if (BCryptSetProperty(alg, BCRYPT_CHAINING_MODE,
+                        (PUCHAR)BCRYPT_CHAIN_MODE_CBC,
+                        sizeof(BCRYPT_CHAIN_MODE_CBC), 0) != 0)
+                    return false;
+                DWORD objLen = 0, result = 0;
+                if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH,
+                        (PUCHAR)&objLen, sizeof(objLen), &result, 0) != 0)
+                    return false;
+                keyObject.resize(objLen);
+                return BCryptGenerateSymmetricKey(alg, &key,
+                    keyObject.data(), objLen, (PUCHAR)keyBytes, 32, 0) == 0;
+            }
+
+            // In-place CBC decrypt; iv is updated to the chaining value.
+            bool Decrypt(unsigned char* data, size_t len,
+                unsigned char iv[16])
+            {
+                ULONG done = 0;
+                return BCryptDecrypt(key, data, (ULONG)len, NULL,
+                    iv, 16, data, (ULONG)len, &done, 0) == 0 &&
+                    done == len;
+            }
+        };
+
+        // Streaming SHA-1 (BCrypt) for the plaintext integrity trailer.
+        struct EzcSha1
+        {
+            BCRYPT_HASH_HANDLE hash = NULL;
+            std::vector<unsigned char> hashObject;
+
+            ~EzcSha1()
+            {
+                if (hash) BCryptDestroyHash(hash);
+            }
+
+            bool Init()
+            {
+                DWORD objLen = 0, result = 0;
+                if (BCryptGetProperty(BCRYPT_SHA1_ALG_HANDLE,
+                        BCRYPT_OBJECT_LENGTH, (PUCHAR)&objLen,
+                        sizeof(objLen), &result, 0) != 0)
+                    return false;
+                hashObject.resize(objLen);
+                return BCryptCreateHash(BCRYPT_SHA1_ALG_HANDLE, &hash,
+                    hashObject.data(), objLen, NULL, 0, 0) == 0;
+            }
+
+            bool Update(const unsigned char* data, size_t len)
+            {
+                return len == 0 ||
+                    BCryptHashData(hash, (PUCHAR)data, (ULONG)len, 0) == 0;
+            }
+
+            bool Finish(unsigned char out[20])
+            {
+                return BCryptFinishHash(hash, out, 20, 0) == 0;
+            }
+        };
+    }
+
+    bool JohnCracker::DecryptEzcFile(const std::wstring& filePath,
+        const std::string& password, std::wstring& outNewPath,
+        std::wstring& outError)
+    {
+        outNewPath.clear();
+        if (LowerExt(filePath) != L".ezc")
+        {
+            outError = L"EasyCrypt(.ezc) 파일에만 사용할 수 있습니다.";
+            return false;
+        }
+        HANDLE hFile = CreateFileW(filePath.c_str(), GENERIC_READ,
+            FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+            NULL);
+        if (hFile == INVALID_HANDLE_VALUE)
+        {
+            outError = L"파일을 열 수 없습니다.";
+            return false;
+        }
+        EzcHeaderInfo header;
+        if (!EzcReadHeader(hFile, header, outError))
+        {
+            CloseHandle(hFile);
+            return false;
+        }
+        // The found password is the raw candidate bytes hashcat matched,
+        // i.e. exactly the CP_ACP bytes EasyCrypt hashed. Verify against
+        // the stored SHA-512(password || salt) without any conversion.
+        std::vector<unsigned char> msg(password.begin(), password.end());
+        msg.insert(msg.end(), header.salt, header.salt + 16);
+        std::vector<unsigned char> hash = Sha512(msg.data(), msg.size());
+        if (hash.size() != 64 ||
+            memcmp(hash.data(), header.passwordHash, 64) != 0)
+        {
+            CloseHandle(hFile);
+            outError = L"암호가 맞지 않습니다. (찾은 암호로 복호화할 수 없습니다.)";
+            return false;
+        }
+
+        // Output: original name (.ezc stripped) next to the .ezc file.
+        // If that name is already taken, insert "_암호해제" before the
+        // extension (then " (2)", " (3)", ...) instead of overwriting.
+        std::wstring origPath = filePath.substr(0, filePath.size() - 4);
+        std::wstring newPath = origPath;
+        if (FileExists(newPath))
+        {
+            size_t slash = origPath.find_last_of(L"\\/");
+            size_t dot = origPath.find_last_of(L'.');
+            std::wstring stem = origPath, ext;
+            if (dot != std::wstring::npos &&
+                (slash == std::wstring::npos || dot > slash))
+            {
+                stem = origPath.substr(0, dot);
+                ext = origPath.substr(dot);
+            }
+            newPath = stem + L"_암호해제" + ext;
+            for (int n = 2; FileExists(newPath); ++n)
+                newPath = stem + L"_암호해제 (" + std::to_wstring(n) +
+                    L")" + ext;
+        }
+
+        // Decrypt to a temp file first; only a fully verified result
+        // (padding + SHA-1 trailer + CRC check value) is moved into
+        // place, so a corrupt .ezc never leaves a partial file behind.
+        std::wstring tempPath = newPath + L".ezctmp-" +
+            std::to_wstring(GetCurrentProcessId());
+        HANDLE hOut = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0,
+            NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hOut == INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(hFile);
+            outError = L"파일을 쓸 수 없습니다. 디스크 공간이나 권한을 확인해 주세요.";
+            return false;
+        }
+
+        EzcAesKey aes;
+        EzcSha1 sha1;
+        bool ok = aes.Init(hash.data()) && sha1.Init();
+        if (!ok)
+            outError = L"암호화 모듈을 초기화할 수 없습니다.";
+
+        uint32_t crc = 0;
+        crc = EzcCrc32Update(crc, header.iv, 16);
+        crc = EzcCrc32Update(crc, header.salt, 16);
+        crc = EzcCrc32Update(crc, header.passwordHash, 64);
+
+        unsigned char iv[16];
+        memcpy(iv, header.iv, 16);
+        std::vector<unsigned char> buffer(1024 * 1024);
+        uint64_t remaining = header.cipherSize;
+        while (ok && remaining > 0)
+        {
+            size_t chunk = static_cast<size_t>(
+                remaining < buffer.size() ? remaining : buffer.size());
+            if (!EzcReadExact(hFile, buffer.data(), (DWORD)chunk))
+            {
+                outError = L"파일을 읽을 수 없습니다.";
+                ok = false;
+                break;
+            }
+            crc = EzcCrc32Update(crc, buffer.data(), chunk);
+            if (!aes.Decrypt(buffer.data(), chunk, iv))
+            {
+                outError = L"복호화에 실패했습니다. 파일이 손상되었을 수 있습니다.";
+                ok = false;
+                break;
+            }
+            size_t plainChunk = chunk;
+            if (chunk == remaining) // last block: strip PKCS#7 padding
+            {
+                unsigned char pad = buffer[chunk - 1];
+                if (pad < 1 || pad > 16 || pad > chunk)
+                {
+                    outError = L"복호화에 실패했습니다. 파일이 손상되었을 수 있습니다.";
+                    ok = false;
+                    break;
+                }
+                for (size_t i = chunk - pad; i < chunk; ++i)
+                {
+                    if (buffer[i] != pad)
+                    {
+                        outError = L"복호화에 실패했습니다. 파일이 손상되었을 수 있습니다.";
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) break;
+                plainChunk = chunk - pad;
+            }
+            if (!sha1.Update(buffer.data(), plainChunk))
+            {
+                outError = L"암호화 모듈 오류가 발생했습니다.";
+                ok = false;
+                break;
+            }
+            if (plainChunk > 0)
+            {
+                DWORD written = 0;
+                if (!WriteFile(hOut, buffer.data(), (DWORD)plainChunk,
+                        &written, NULL) || written != plainChunk)
+                {
+                    outError = L"파일을 쓸 수 없습니다. 디스크 공간이나 권한을 확인해 주세요.";
+                    ok = false;
+                    break;
+                }
+            }
+            remaining -= chunk;
+        }
+
+        if (ok)
+        {
+            // Trailer: SHA-1(plaintext) encrypted with the original IV.
+            unsigned char trailerPlain[kEzcTrailerSize];
+            memcpy(trailerPlain, header.trailer, kEzcTrailerSize);
+            unsigned char trailerIv[16];
+            memcpy(trailerIv, header.iv, 16);
+            unsigned char digest[20] = {};
+            if (!aes.Decrypt(trailerPlain, kEzcTrailerSize, trailerIv) ||
+                trailerPlain[kEzcTrailerSize - 1] != 12 ||
+                !sha1.Finish(digest) ||
+                memcmp(digest, trailerPlain, 20) != 0)
+            {
+                outError = L"파일 무결성 검사에 실패했습니다. 파일이 손상되었을 수 있습니다.";
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            crc = EzcCrc32Update(crc, header.trailer, kEzcTrailerSize);
+            uint32_t storedCrc = 0;
+            if (!EzcDecodeCheckField(header.checkField, storedCrc) ||
+                storedCrc != crc)
+            {
+                outError = L"파일 무결성 검사에 실패했습니다. 파일이 손상되었을 수 있습니다.";
+                ok = false;
+            }
+        }
+
+        CloseHandle(hOut);
+        CloseHandle(hFile);
+        if (!ok)
+        {
+            DeleteFileW(tempPath.c_str());
+            return false;
+        }
+        if (!MoveFileExW(tempPath.c_str(), newPath.c_str(),
+                MOVEFILE_WRITE_THROUGH))
+        {
+            DeleteFileW(tempPath.c_str());
+            outError = L"파일을 쓸 수 없습니다. 디스크 공간이나 권한을 확인해 주세요.";
+            return false;
+        }
+        outNewPath = newPath;
+        return true;
+    }
+
     bool JohnCracker::ExtractHash(const std::wstring& archivePath,
         const std::wstring& hashFile, std::wstring& outError,
         const ProgressCallback& onProgress, const std::atomic<bool>* cancel)
     {
+        std::wstring ext = LowerExt(archivePath);
+        if (ext == L".ezc")
+        {
+            // EasyCrypt: native extraction, no John the Ripper needed.
+            // The stored SHA-512(password || salt) + salt go into the
+            // hash file as "$ezc$<sha512hex>:<salthex>"; HashcatRunner
+            // cracks it on the GPU (mode 1710, --hex-salt).
+            HANDLE hFile = CreateFileW(archivePath.c_str(), GENERIC_READ,
+                FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL, NULL);
+            if (hFile == INVALID_HANDLE_VALUE)
+            {
+                outError = L"파일을 열 수 없습니다.";
+                return false;
+            }
+            EzcHeaderInfo header;
+            bool ok = EzcReadHeader(hFile, header, outError);
+            CloseHandle(hFile);
+            if (!ok) return false;
+            std::string line = "$ezc$" +
+                HexEncode(header.passwordHash, 64) + ":" +
+                HexEncode(header.salt, 16) + "\n";
+            if (!WriteTextFile(hashFile, line))
+            {
+                outError = L"해시 파일을 만들 수 없습니다: " + hashFile;
+                return false;
+            }
+            return true;
+        }
         if (!IsJohnInstalled())
         {
             if (!EnsureJohnInstalled(onProgress, outError, cancel)) return false;
         }
         std::wstring runDir = GetJohnRunDir();
-        std::wstring ext = LowerExt(archivePath);
         std::wstring cmd;
         if (ext == L".zip")
             cmd = L"\"" + runDir + L"\\zip2john.exe\" \"" + archivePath + L"\"";
@@ -1688,7 +2150,7 @@ namespace PassBk
         }
         else
         {
-            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/엑셀만 가능).";
+            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/엑셀/EasyCrypt만 가능).";
             return false;
         }
 

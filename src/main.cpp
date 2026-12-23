@@ -109,14 +109,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int nCmdShow
     if (pCmdLine && *pCmdLine)
     {
         std::wstring arg = pCmdLine;
-        size_t a = arg.find_first_not_of(L" \t\"");
+        size_t a = arg.find_first_not_of(L" \t");
         if (a != std::wstring::npos) arg = arg.substr(a);
-        if (!arg.empty() && arg[0] != L'-')
+        // NOTE (v1.3.7): the old parse stripped the LEADING quote via
+        // find_first_not_of but left the TRAILING quote on the path
+        // ('report.txt.ezc"'), so extension checks (.xlsx/.ezc) failed
+        // for quoted paths (drag-and-drop / "open with"). Parse a
+        // quoted argument properly: take what is inside the quotes.
+        if (!arg.empty() && arg[0] == L'"')
         {
-            initialPath = arg;
-            if (initialPath.size() >= 2 && initialPath.front() == L'"' && initialPath.back() == L'"')
-                initialPath = initialPath.substr(1, initialPath.size() - 2);
+            size_t close = arg.find(L'"', 1);
+            initialPath = (close == std::wstring::npos)
+                ? arg.substr(1) : arg.substr(1, close - 1);
         }
+        else if (!arg.empty() && arg[0] != L'-')
+        {
+            size_t b = arg.find_last_not_of(L" \t");
+            initialPath = (b == std::wstring::npos)
+                ? arg : arg.substr(0, b + 1);
+        }
+        if (!initialPath.empty() && initialPath[0] == L'-')
+            initialPath.clear();
     }
 
     CrackPasswordDlg dlg(NULL, initialPath, onFound);

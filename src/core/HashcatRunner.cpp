@@ -85,6 +85,58 @@ namespace PassBk
             return s.substr(a, b - a + 1);
         }
 
+        // EasyCrypt cracked line: "<sha512hex>:<salthex>:<password>"
+        // (128 + 1 + 32 + 1 = 162 chars before the password). The
+        // password itself may contain ':', so parse by fixed offset,
+        // never by searching for a separator. Returns false when the
+        // line is not an EasyCrypt cracked line.
+        bool TryParseEzcCrackedLine(const std::string& line,
+            std::string& outPassword)
+        {
+            if (line.size() <= 162) return false;
+            if (line[128] != ':' || line[161] != ':') return false;
+            for (size_t i = 0; i < 161; ++i)
+            {
+                if (i == 128) continue;
+                char c = line[i];
+                bool hex = (c >= '0' && c <= '9') ||
+                    (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            outPassword = line.substr(162);
+            // hashcat prints passwords containing the ':' separator (or
+            // non-printable bytes) as "$HEX[<hex>]" instead of raw text
+            // (verified: "p@ss:word" came out as
+            // "$HEX[704073733a776f7264]"). Decode it back to raw bytes.
+            if (outPassword.rfind("$HEX[", 0) == 0 &&
+                outPassword.size() > 6 && outPassword.back() == ']')
+            {
+                std::string hex = outPassword.substr(5,
+                    outPassword.size() - 6);
+                if (hex.size() % 2 == 0)
+                {
+                    std::string decoded;
+                    bool hexOk = true;
+                    for (size_t i = 0; i + 1 < hex.size(); i += 2)
+                    {
+                        auto nib = [](char c) -> int {
+                            if (c >= '0' && c <= '9') return c - '0';
+                            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                            return -1;
+                        };
+                        int hi = nib(hex[i]), lo = nib(hex[i + 1]);
+                        if (hi < 0 || lo < 0) { hexOk = false; break; }
+                        decoded.push_back(
+                            static_cast<char>((hi << 4) | lo));
+                    }
+                    if (hexOk && !decoded.empty())
+                        outPassword = decoded;
+                }
+            }
+            return !outPassword.empty();
+        }
+
         std::wstring GetPassBkDataDirHc()
         {
             wchar_t localApp[MAX_PATH] = {};
@@ -229,9 +281,61 @@ namespace PassBk
             first.find("$oldoffice$") != std::string::npos;
     }
 
+    bool HashcatRunner::IsEzcHash(const std::wstring& hashFile)
+    {
+        // EasyCrypt hashes are written clean by ExtractHash with an
+        // "$ezc$" marker: first line is "$ezc$<sha512hex>:<salthex>".
+        std::string first = ReadTextFileHc(hashFile);
+        size_t nl = first.find('\n');
+        if (nl != std::string::npos) first = first.substr(0, nl);
+        return TrimStrHc(first).rfind("$ezc$", 0) == 0;
+    }
+
     bool HashcatRunner::CleanHashForHashcat(const std::wstring& hashFile,
         const std::wstring& outCleanFile, std::wstring& outError)
     {
+        // EasyCrypt: strip the "$ezc$" marker, leaving
+        // "<sha512hex>:<salthex>" for hashcat mode 1710
+        // (sha512($pass.$salt)) with --hex-salt. The salt is random
+        // binary, so it must travel as hex; without --hex-salt hashcat
+        // would hash the hex TEXT as the salt and never match.
+        std::string rawEzc = ReadTextFileHc(hashFile);
+        size_t ezcPos = rawEzc.find("$ezc$");
+        if (ezcPos != std::string::npos)
+        {
+            size_t ezcEnd = rawEzc.find_first_of("\r\n", ezcPos);
+            std::string clean = TrimStrHc(rawEzc.substr(ezcPos + 5,
+                ezcEnd == std::string::npos
+                    ? std::string::npos : ezcEnd - ezcPos - 5));
+            // Expect exactly 128 hex + ':' + 32 hex.
+            bool shapeOk = clean.size() == 161 && clean[128] == ':';
+            if (shapeOk)
+            {
+                for (size_t i = 0; i < clean.size(); ++i)
+                {
+                    if (i == 128) continue;
+                    char c = clean[i];
+                    if (!((c >= '0' && c <= '9') ||
+                          (c >= 'a' && c <= 'f') ||
+                          (c >= 'A' && c <= 'F')))
+                    {
+                        shapeOk = false;
+                        break;
+                    }
+                }
+            }
+            if (!shapeOk)
+            {
+                outError = L"EasyCrypt 해시 형식이 올바르지 않습니다.";
+                return false;
+            }
+            if (!WriteTextFileHc(outCleanFile, clean + "\n"))
+            {
+                outError = L"hashcat용 해시 파일을 쓸 수 없습니다.";
+                return false;
+            }
+            return true;
+        }
         // Office hashes are already clean ("$office$..." / "$oldoffice$..."
         // on the first line, written by ExtractHash). Copy that line as-is.
         std::string raw = ReadTextFileHc(hashFile);
@@ -309,7 +413,8 @@ namespace PassBk
             if (!allDigits) continue;
             int mode = atoi(left.c_str());
             if (mode == 17200 || mode == 17210 || mode == 17220 || mode == 17225 ||
-                mode == 9500 || mode == 9600 || mode == 9700 || mode == 9800)
+                mode == 9500 || mode == 9600 || mode == 9700 || mode == 9800 ||
+                mode == 1710)
                 return mode;
         }
         return 0;
@@ -391,6 +496,7 @@ namespace PassBk
         m_minLen = minLen;
         m_maxLen = maxLen;
         m_onStatus = onStatus;
+        m_isEzc = false; // set for real in WorkerMain from the hash file
         m_stop = false;
         {
             std::lock_guard<std::mutex> lk(m_statusMutex);
@@ -487,6 +593,21 @@ namespace PassBk
 
     bool HashcatRunner::ParseStatusLine(const std::string& line)
     {
+        // Cracked password line (EasyCrypt): "<sha512hex>:<salthex>:<pw>".
+        if (m_isEzc)
+        {
+            std::string pw;
+            if (TryParseEzcCrackedLine(line, pw))
+            {
+                std::lock_guard<std::mutex> lk(m_statusMutex);
+                m_status.found = true;
+                m_status.foundPassword = pw;
+                m_status.finished = true;
+                m_status.running = false;
+                if (m_onStatus) m_onStatus();
+                return true;
+            }
+        }
         // Cracked password line (Office): "$office$*...:password" or
         // "$oldoffice$*...:password". The hash itself has no ':' (it uses
         // '*' separators), so the password is after the last ':'.
@@ -600,7 +721,11 @@ namespace PassBk
             if (m_onStatus) m_onStatus();
             return;
         }
-        m_hashcatMode = DetectMode(m_cleanHashFile);
+        // EasyCrypt is always mode 1710 (sha512($pass.$salt)); do not
+        // ask --identify, which also lists 1720/1730/... for the same
+        // hash shape and could pick a wrong salt/password order.
+        m_isEzc = IsEzcHash(m_hashFile);
+        m_hashcatMode = m_isEzc ? 1710 : DetectMode(m_cleanHashFile);
         if (m_hashcatMode == 0)
         {
             std::lock_guard<std::mutex> lk(m_statusMutex);
@@ -637,6 +762,7 @@ namespace PassBk
                 L" -1 " + QuoteArg(csW) + L" " + QuoteArg(m_cleanHashFile) +
                 L" " + QuoteArg(mask);
         }
+        if (m_isEzc) cmd += L" --hex-salt";
         cmd += L" --potfile-disable --status --status-timer=2 --session=passbk --quiet";
         // Launch hashcat with a pipe (stdout+stderr merged).
         SECURITY_ATTRIBUTES sa = {};
@@ -762,6 +888,24 @@ namespace PassBk
                     {
                         m_status.found = true;
                         m_status.foundPassword = pw;
+                    }
+                }
+                // EasyCrypt: "<sha512hex>:<salthex>:<password>" line.
+                if (!m_status.found && m_isEzc)
+                {
+                    std::istringstream lines(allOut);
+                    std::string oline;
+                    while (std::getline(lines, oline))
+                    {
+                        if (!oline.empty() && oline.back() == '\r')
+                            oline.pop_back();
+                        std::string pw;
+                        if (TryParseEzcCrackedLine(oline, pw))
+                        {
+                            m_status.found = true;
+                            m_status.foundPassword = pw;
+                            break;
+                        }
                     }
                 }
                 // Office: "$office$*...:password" (hash has no ':', so the

@@ -41,8 +41,9 @@ namespace PassBk
         void RefreshWordlistCombo();
         void UpdateModeControls();
         void UpdateUnprotectButton(); // enabled only for .xlsx files
-        void UpdateResultButtons(); // extract (archive) vs unlock (Excel)
+        void UpdateResultButtons(); // extract vs unlock (Excel / EasyCrypt)
         bool IsExcelFile() const; // .xlsx / .xls by extension
+        bool IsEzcFile() const; // .ezc (EasyCrypt) by extension
         void UpdateStatusUI();
         void SetStatusText(const std::wstring& text);
         void StartDownload(int which); // 0 = Cyclone, 1 = RockYou, 2 = JtR update
@@ -61,7 +62,8 @@ namespace PassBk
         FoundCallback m_onFound;
 
         JohnCracker m_cracker;
-        // GPU engine (hashcat) for $pkzip$ hashes; m_useHashcat selects it.
+        // GPU engine (hashcat) for $pkzip$ / Office / EasyCrypt hashes;
+        // m_useHashcat selects it.
         HashcatRunner m_hashcat;
         std::atomic<bool> m_useHashcat{ false };
         JohnCracker::CrackStatus ActiveStatus()

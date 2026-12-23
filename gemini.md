@@ -1,7 +1,7 @@
 # PassBk — gemini.md
 
-압축 파일 암호 해제 전용 프로그램 (EasyZip에서 분리, 2026-12-02).
-John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암호를 찾는다.
+암호 해제 전용 프로그램 (EasyZip에서 분리, 2026-12-02).
+John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP/RAR/7z/PDF/Excel/EasyCrypt(.ezc) 암호를 찾는다.
 
 ## 최우선 원칙
 1. **코딩 전 계획 먼저 제시** — 수정 전에 무엇을 바꿀지 사용자에게 먼저 설명한다.
@@ -25,7 +25,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드하면 무조건 `dist\`에 설치 파일과 압축본 2종(`PassBk_v<버전>_Setup.exe`, `PassBk_v<버전>_Setup.zip`)을 함께 만들 것** (포터블 생성 금지, 구버전 삭제).
 - 원스톱 패키징: `PassBk.exe` + `7za.exe`(PDB 제외) 스테이징 후 `& "D:\coding\visualstudio\package_dist.ps1" -InputPath "<스테이징_폴더>" -ProjectDir "D:\coding\visualstudio\passbk" -Name "PassBk" -Version "<버전>" -MainExe "PassBk.exe"`
 - **자동 업데이트 버전 동기화**: 버전을 올릴 때 `res\PassBk.rc`(`ProductVersion`)와 `src\ui\CrackPasswordDlg.cpp`의 `AiOpenUpdater::CheckAndUpdateAsync(..., L"passbk", L"PassBk", L"<버전>")` 버전을 함께 갱신할 것.
-- **통합 서버 배포 (`https://ai-open.kr/programs/`)**: `& "D:\coding\visualstudio\deploy_programs.ps1"` 실행하여 업로드·`index.html`·`versions.json` 자동 갱신.
+- **통합 서버 배포 (`https://ai-open.kr/programs/`)**: `& "D:\coding\visualstudio\deploy_programs.ps1"` 실행하여 업로드·`index.html`·`versions.json` 자동 갱신. **주의 (2026-12-23)**: 이 스크립트를 그대로 돌리면 수동 등록한 TailRemote 파일이 서버에서 지워질 수 있어, PassBk만 올릴 땐 수동 업로드(다운로드 파일 + index.html 카드 + versions.json + 구버전 삭제)할 것. 수동 scp 업로드 후에는 반드시 `chmod 644` — VM에서 가져온 파일은 600 권한이라 Caddy(caddy 사용자)가 못 읽고, try_files 폴백으로 index.html이 200으로 내려간다 (v1.3.7 + EasyZip v1.4.9에서 실제로 발생, 라이브 해시 대조로 발견). 라이브 확인은 200만이 아니라 Content-Type/크기/해시까지 볼 것.
 
 ## 동작 원리 (ZipRipper 방식)
 - John the Ripper는 Setup에 안 넣음 — 첫 사용 때 GitHub(openwall/john-packages)에서 `winX64_1_JtR.7z`를 받아 `%LOCALAPPDATA%\PassBk\John\`에 푼다 (약 28MB 다운로드, 122MB 전개).
@@ -33,6 +33,7 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - 사전은 별도 다운로드 (Setup에 안 넣음): Cyclone(667MB, download.weakpass.com) / RockYou(133MB, GitHub) / 직접 선택. 저장 위치 `%LOCALAPPDATA%\PassBk\Wordlists\`.
 - JtR 기본 사전(password.lst)은 JtR에 딸려 있어서 다운로드 없이 바로 쓸 수 있다.
 - 진행 표시: 사전 모드는 사전 이름+규칙, 무차별 대입은 현재 자리수+문자 종류 ("어떤 수준" 표시). 시도 횟수/속도/경과/예상 시간 표시. 찾으면 "이 암호로 압축 풀기" (7za.exe로 해제).
+- EasyCrypt(.ezc, v1.3.7): 헤더에 SHA-512(암호 CP_ACP 바이트+솔트 16B)가 평문으로 들어 있어, 해시 추출은 네이티브로 `$ezc$<sha512hex>:<salthex>`를 쓰고 hashcat GPU 모드 1710(sha512($pass.$salt), `--hex-salt`)으로 탐색한다. 솔트가 랜덤 바이너리라 JtR 폴백 없음 — hashcat 다운로드 실패 시 오류로 중단하고, .ezc는 JtR 다운로드 자체를 건너뛴다. 찾으면 "EasyCrypt 암호해제" 버튼으로 원본 파일 복원 (`.ezc`만 벗긴 이름, 이미 있으면 `_암호해제` 삽입, 무결성 검사 통과 후에만 이동).
 
 ## 버전 기록
 ### v1.0.0 (2026-12-02)
@@ -161,6 +162,20 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **빌드**: PassBk.exe v1.3.4.0, 544,768 bytes. Setup: `PassBkSetup.exe` 3,272,963 bytes + `PassBkSetup.zip` 3,026,084 bytes (프로젝트 폴더).
 - **GitHub**: Repo `endingx81/passbk` (public), 브랜치 main, HEAD b9cafd6.
 
+## v1.3.6 — PassBk 업데이트 버튼 + dist 패키징 (2026-12-05 배포, 2026-12-23 커밋)
+- "PassBk 업데이트" 버튼 추가 (`AiOpenUpdater::CheckAndUpdateAsync(..., L"passbk", L"PassBk", L"1.3.6")`, IDC 7031).
+- 설치 파일이 프로젝트 폴더 `PassBkSetup.exe` 방식에서 `dist\PassBk_v<버전>_Setup.exe/.zip` + `package_dist.ps1` 방식으로 바뀜 (위 "설치 파일" 항목).
+- **빌드**: Setup 1,446,778 bytes + zip 1,221,253 bytes, programs 배포 완료. 코드가 미커밋 상태로 남아 있어 2026-12-23에 커밋 `fd446d7` + 태그 v1.3.6으로 기록함.
+
+## v1.3.7 — EasyCrypt(.ezc) 암호 찾기 + 암호해제 (2026-12-23)
+- **요청**: "easycrypt 암호찾기 기능을 passbk에 넣어달라고" (EasyZip v1.4.9에 .ezc 복호화가 들어간 직후).
+- **방식**: .ezc 헤더(163B)의 솔트(@83, 16B)와 SHA-512(암호 CP_ACP+솔트)(@99, 64B)를 네이티브로 추출해 `$ezc$<sha512hex>:<salthex>` 해시 파일을 만들고, hashcat GPU 모드 1710(sha512($pass.$salt)) + `--hex-salt`로 탐색. 모드는 --identify에 맡기지 않고 1710으로 고정 (--identify는 1720/1730 등 같은 모양의 다른 모드도 나열함). 속도 실측 RTX 3090 약 1.47 GH/s (합성 해시 벤치마크).
+- **암호해제 버튼**: 찾은 암호로 AES-256-CBC 복호화해 원본 파일 복원 (`JohnCracker::DecryptEzcFile`, EasyZip EzcEngine과 같은 포맷/무결성 검사: PKCS#7 패딩 + SHA-1 꼬리 + CRC 체크값). 출력은 `.ezc`만 벗긴 이름, 이미 있으면 `_암호해제`를 확장자 앞에 삽입해 기존 파일을 덮지 않음. 임시 파일에 복호화하고 검사 통과 후에만 이동.
+- **한글 암호**: EasyCrypt는 암호를 CP949 바이트로 해시하므로, 사전 파일이 CP949 인코딩이어야 한글 암호가 맞는다 (UTF-8 사전의 한글 항목은 안 맞음). 찾은 암호는 hashcat이 맞힌 원본 바이트 그대로 복호화에 써서 인코딩 변환을 하지 않음.
+- **같이 고친 기존 버그**: 따옴표 붙은 파일 경로 인자(`"report.txt.ezc"`, 드래그앤드롭/연결 프로그램)에서 뒤 따옴표가 경로에 남아 확장자 판정(.xlsx/.ezc)이 깨지던 main.cpp 인자 파싱 수정.
+- **검증**: 콘솔 하네스 2종 전부 PASS — 합성 .ezc(숫자 무차별 대입, 콜론 든 암호 사전 탐색, 빈 파일, 5MB, 틀린 암호, 손상 파일, 기존 파일 비덮어쓰기) + 실제 EasyCrypt 2.4.8 샘플(영문/한글 암호, CP949 사전). GUI 자동화: .ezc로 열면 "EasyCrypt 암호해제" 버튼만 보이고, 무차별 대입→암호 찾음→버튼 활성화→클릭→원본 바이트 일치→창 닫으면 프로세스 종료까지 확인.
+- **빌드**: PassBk.exe 614,400 bytes v1.3.7.0 (경고 0/오류 0). Setup `dist\PassBk_v1.3.7_Setup.exe` 1,456,110 bytes + zip 1,230,021 bytes. programs 수동 업로드 + 카드/versions.json 갱신 + 구버전 삭제, 라이브 200·크기·SHA-256 일치 확인.
+
 ## 실수 기록
 - (2026-12-02) EasyZip에 통합하는 방향으로 v1.5.0 코드를 다 짜고 빌드까지 성공(0 errors)했는데, 사용자가 분리 요청 — EasyZip 코드를 통째로 되돌려야 했다. **큰 기능은 통합 전에 분리 여부를 먼저 물을 것.**
 - (2026-12-02) JohnCracker::RunCapture를 비정적 멤버로 두고 static인 ExtractHash에서 호출해 C2352 빌드 오류 — 정적 유틸은 static으로 선언할 것.
@@ -204,3 +219,6 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - **(v1.3.5) 세션 0에서는 IsWindowVisible()이 모든 창에 False를 반환한다.** 다이얼로그 자체도 안 보이는 것으로 나옴. 표시 여부는 WS_VISIBLE 스타일 비트(`GetWindowLongW(hwnd, GWL_STYLE) & 0x10000000`)로 확인할 것.
 - **(v1.3.5) 모달 MessageBox를 띄우는 버튼 핸들러에는 SendMessageW(BM_CLICK)를 쓰면 안 된다.** 테스트 스크립트가 MessageBox가 닫히길 기다리면서 데드락(437초). 그런 클릭은 PostMessageW로 보낼 것.
 - **(v1.3.5) .xlsx 암호 해제는 Agile + Office 2007 Standard만 지원한다.** 구형 .xls(RC4)는 OLE 구조가 달라서 지원 안 함. `DecryptOfficeFile`은 .xlsx만 받고 .xls는 명확한 오류 메시지를 반환할 것.
+- **(v1.3.7) hashcat은 구분자(:)가 든 암호를 `$HEX[<hex>]`로 인코딩해 출력한다.** "p@ss:word"가 `$HEX[704073733a776f7264]`로 나와서, 그대로 복호화에 쓰면 암호 불일치가 됨 (하네스 테스트에서 발견). 찾은 암호 파싱은 `$HEX[...]`를 원본 바이트로 디코딩할 것. 비인쇄 바이트(한글 CP949 등)도 같은 인코딩으로 나온다.
+- **(v1.3.7) 따옴표 경로 인자는 앞 따옴표만 지우면 뒤 따옴표가 남는다.** main.cpp가 `find_first_not_of(" \t\"")`로 앞 따옴표를 지운 뒤 `front()=='"'` 검사를 해서, `"파일.ezc"`가 `파일.ezc"`가 되고 확장자 판정이 전부 깨졌다 (GUI 테스트에서 발견). 따옴표 인자는 닫는 따옴표까지 제대로 파싱할 것.
+- **(v1.3.7) 수동 scp 업로드 파일은 chmod 644를 안 하면 라이브 다운로드가 index.html로 폴백된다.** VM 경유 파일은 600 권한이라 Caddy가 못 읽는데, try_files 폴백 때문에 HTTP 200 + HTML이 내려가서 "200 확인"만으로는 통과로 보인다. 라이브 검증은 Content-Type/크기/해시까지 대조할 것. (같은 날 올린 EasyZip v1.4.9도 같은 상태였어서 같이 고침.)

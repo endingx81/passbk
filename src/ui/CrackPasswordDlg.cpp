@@ -214,7 +214,9 @@ namespace PassBk
         UpdateModeControls();
         UpdateJtrVersionLabel();
         SetTimer(m_hDlg, CRACK_TIMER_ID, 1000, NULL);
-        SetStatusText(L"시작을 누르면 John the Ripper를 준비합니다 (첫 사용 시 다운로드).");
+        SetStatusText(IsEzcFile()
+            ? L"시작을 누르면 hashcat(GPU)을 준비합니다 (첫 사용 시 다운로드)."
+            : L"시작을 누르면 John the Ripper를 준비합니다 (첫 사용 시 다운로드).");
         UpdateStatusUI();
     }
 
@@ -296,22 +298,41 @@ namespace PassBk
         return ext == L".xlsx" || ext == L".xls";
     }
 
+    bool CrackPasswordDlg::IsEzcFile() const
+    {
+        std::wstring ext;
+        size_t dot = m_archivePath.find_last_of(L'.');
+        if (dot != std::wstring::npos)
+        {
+            ext = m_archivePath.substr(dot);
+            for (auto& c : ext) c = towlower(c);
+        }
+        return ext == L".ezc";
+    }
+
     void CrackPasswordDlg::UpdateResultButtons()
     {
         // Result action depends on the file type: archives get
         // "extract with this password", Excel files get "unlock the
-        // password" (decrypt to an unprotected copy). Only one of the
-        // two buttons is visible at a time, in the same slot.
-        // (v1.3.5: an Excel file must never offer "extract".)
+        // password" (decrypt to an unprotected copy), EasyCrypt files
+        // get "unlock" (decrypt back to the original file). Only one
+        // of the three buttons is visible at a time, in the same slot.
+        // (v1.3.5: an Excel file must never offer "extract".
+        //  v1.3.7: same for EasyCrypt -- 7za cannot open .ezc.)
         bool excel = IsExcelFile();
+        bool ezc = IsEzcFile();
         ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
-            excel ? SW_HIDE : SW_SHOW);
+            (!excel && !ezc) ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
             excel ? SW_SHOW : SW_HIDE);
+        ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EZC),
+            ezc ? SW_SHOW : SW_HIDE);
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
-            !excel && m_found);
+            !excel && !ezc && m_found);
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
             excel && m_found);
+        EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EZC),
+            ezc && m_found);
     }
 
     void CrackPasswordDlg::OnCommand(WPARAM wParam)
@@ -325,7 +346,7 @@ namespace PassBk
             wchar_t file[MAX_PATH] = {};
             OPENFILENAMEW ofn = { sizeof(ofn) };
             ofn.hwndOwner = m_hDlg;
-            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls)\0*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Excel (*.xlsx;*.xls)\0*.xlsx;*.xls\0모든 파일 (*.*)\0*.*\0";
+            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.ezc)\0*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.ezc\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Excel (*.xlsx;*.xls)\0*.xlsx;*.xls\0EasyCrypt (*.ezc)\0*.ezc\0모든 파일 (*.*)\0*.*\0";
             ofn.lpstrFile = file;
             ofn.nMaxFile = MAX_PATH;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -487,6 +508,34 @@ namespace PassBk
             }
             break;
         }
+        case IDC_CRACK_BTN_UNLOCK_EZC:
+        {
+            // EasyCrypt password removal (v1.3.7): decrypt the .ezc
+            // with the found password back to the original file.
+            auto st = ActiveStatus();
+            if (!st.found || !m_found || m_archivePath.empty()) break;
+            std::string pw = st.foundPassword;
+            std::wstring newPath, err;
+            EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EZC), FALSE);
+            SetStatusText(L"EasyCrypt 암호 해제 중...");
+            bool ok = JohnCracker::DecryptEzcFile(m_archivePath, pw,
+                newPath, err);
+            UpdateResultButtons();
+            if (ok)
+            {
+                std::wstring msg = L"암호를 해제했습니다:\n" + newPath;
+                SetStatusText(msg);
+                MessageBoxW(m_hDlg, msg.c_str(), L"PassBk - 암호 해제",
+                    MB_OK | MB_ICONINFORMATION);
+            }
+            else
+            {
+                SetStatusText(err);
+                MessageBoxW(m_hDlg, err.c_str(), L"PassBk - 암호 해제",
+                    MB_OK | MB_ICONWARNING);
+            }
+            break;
+        }
         case IDC_CRACK_BTN_UNPROTECT:
         {
             // Excel sheet/workbook protection removal (the unzip trick).
@@ -522,7 +571,7 @@ namespace PassBk
             break;
         }
         case IDC_CRACK_BTN_APP_UPDATE:
-            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.6");
+            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.7");
             break;
         case IDC_CRACK_BTN_CLOSE:
         case IDCANCEL:
@@ -552,7 +601,11 @@ namespace PassBk
         };
 
         std::wstring err;
-        if (!JohnCracker::IsJohnInstalled())
+        // EasyCrypt (.ezc) needs neither John the Ripper (native hash
+        // extraction) nor a JtR fallback (hashcat GPU only), so do not
+        // download JtR for it.
+        bool ezcFile = IsEzcFile();
+        if (!ezcFile && !JohnCracker::IsJohnInstalled())
         {
             postStatus(L"John the Ripper 다운로드 중... (첫 사용 시 1회)");
             if (!JohnCracker::EnsureJohnInstalled(postProgress, err))
@@ -581,19 +634,30 @@ namespace PassBk
         }
 
         // Parameters were captured on the UI thread (see OnCommand).
-        // PKZIP (ZipCrypto) and Office ($office$/$oldoffice$) hashes run on
-        // the GPU via hashcat when it is available; everything else stays
-        // on John the Ripper (CPU). If the hashcat download fails, fall
-        // back to JtR (CPU).
+        // PKZIP (ZipCrypto), Office ($office$/$oldoffice$) and EasyCrypt
+        // ($ezc$) hashes run on the GPU via hashcat when it is available;
+        // everything else stays on John the Ripper (CPU). If the hashcat
+        // download fails, PKZIP/Office fall back to JtR (CPU), but
+        // EasyCrypt has no JtR format (binary salt), so it stops with
+        // an error instead of feeding JtR a hash it cannot parse.
         m_useHashcat = false;
+        bool ezcHash = HashcatRunner::IsEzcHash(m_hashFile);
         bool gpuHash = HashcatRunner::IsPkzipHash(m_hashFile) ||
-            HashcatRunner::IsOfficeHash(m_hashFile);
+            HashcatRunner::IsOfficeHash(m_hashFile) || ezcHash;
         if (gpuHash && !HashcatRunner::IsHashcatInstalled())
         {
             postStatus(L"hashcat (GPU) 다운로드 중... (첫 사용 시 1회, ~23MB)");
             std::wstring hcErr;
             if (HashcatRunner::EnsureHashcatInstalled(postProgress, hcErr))
                 m_useHashcat = true;
+            else if (ezcHash)
+            {
+                m_dlLabel = L"hashcat (GPU) 준비 실패: " + hcErr +
+                    L" EasyCrypt 암호 찾기는 GPU(hashcat)가 필요합니다.";
+                if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_DL_PROGRESS, 0, 0);
+                if (m_hDlg) PostMessageW(m_hDlg, WM_CRACK_SETUP_DONE, 0, 0);
+                return;
+            }
         }
         else if (gpuHash)
         {

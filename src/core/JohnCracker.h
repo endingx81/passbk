@@ -99,6 +99,19 @@ namespace PassBk
             const std::string& password, std::wstring& outNewPath,
             std::wstring& outError);
 
+        // Decrypt an EasyCrypt (.ezc) file with its (already found)
+        // password and write the original file next to it (the .ezc
+        // suffix stripped; if that name is taken, "_암호해제" is inserted
+        // before the extension). The password is the raw candidate bytes
+        // hashcat matched, which are exactly the CP_ACP bytes EasyCrypt
+        // hashed, so no encoding conversion is applied. Integrity
+        // (PKCS#7 padding, SHA-1 trailer, CRC check value) is verified
+        // before the result replaces anything. Returns false with
+        // outError explaining why.
+        static bool DecryptEzcFile(const std::wstring& filePath,
+            const std::string& password, std::wstring& outNewPath,
+            std::wstring& outError);
+
         JohnCracker();
         ~JohnCracker();
 

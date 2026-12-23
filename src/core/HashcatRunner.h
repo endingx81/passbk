@@ -10,8 +10,8 @@
 
 namespace PassBk
 {
-    // hashcat (8.1.0) GPU driver for PKZIP (ZipCrypto) archives and
-    // Office ($office$/$oldoffice$) files. hashcat is downloaded once on
+    // hashcat (8.1.0) GPU driver for PKZIP (ZipCrypto) archives,
+    // Office ($office$/$oldoffice$) files and EasyCrypt (.ezc) files. hashcat is downloaded once on
     // first use (GitHub hashcat/hashcat), never bundled in the Setup. Only
     // used for $pkzip$ / $office$ hashes; other formats stay on John the
     // Ripper. hashcat prints REAL live status
@@ -38,14 +38,22 @@ namespace PassBk
         static bool IsPkzipHash(const std::wstring& hashFile);
         // Is this an Office hash file ($office$ / $oldoffice$)?
         static bool IsOfficeHash(const std::wstring& hashFile);
+        // Is this an EasyCrypt hash file ("$ezc$<sha512hex>:<salthex>",
+        // written by JohnCracker::ExtractHash for .ezc files)?
+        static bool IsEzcHash(const std::wstring& hashFile);
         // Extract the clean hash line (no filename prefix or trailing JtR
         // fields) into outCleanFile. PKZIP: "$pkzip$...$/pkzip$". Office:
-        // the "$office$..." / "$oldoffice$..." line as-is. False on failure.
+        // the "$office$..." / "$oldoffice$..." line as-is. EasyCrypt: the
+        // "$ezc$" marker stripped, leaving "<sha512hex>:<salthex>" for
+        // hashcat mode 1710 (sha512($pass.$salt), --hex-salt).
+        // False on failure.
         static bool CleanHashForHashcat(const std::wstring& hashFile,
             const std::wstring& outCleanFile, std::wstring& outError);
         // Run "hashcat --identify" and return the first matching mode:
-        // PKZIP 17200/17210/17220/17225, Office 9500/9600/9700/9800.
-        // Returns 0 when none matches.
+        // PKZIP 17200/17210/17220/17225, Office 9500/9600/9700/9800,
+        // EasyCrypt 1710. Returns 0 when none matches. (EasyCrypt hashes
+        // skip this: WorkerMain fixes mode 1710 directly, since --identify
+        // also lists other salted-SHA512 modes for the same hash shape.)
         static int DetectMode(const std::wstring& cleanHashFile);
 
         HashcatRunner();
@@ -76,7 +84,8 @@ namespace PassBk
 
         std::wstring m_hashFile;
         std::wstring m_cleanHashFile;
-        int m_hashcatMode = 0; // PKZIP 17200-17225 / Office 9500-9800
+        int m_hashcatMode = 0; // PKZIP 17200-17225 / Office 9500-9800 / Ezc 1710
+        bool m_isEzc = false;  // EasyCrypt hash: mode 1710 + --hex-salt
         Mode m_mode = Mode::Wordlist;
         std::wstring m_wordlistPath;
         std::string m_charset;
