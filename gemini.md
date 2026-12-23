@@ -21,11 +21,11 @@ John the Ripper(1.9.1-ce)를 내장 드라이버로 사용해 ZIP/RAR/7z/PDF 암
 - 빌드 출력: `bin\Release\PassBk.exe` + `7za.exe` (post-build에서 tools\7za.exe 복사).
 - 빌드 로그는 `D:\tmp\`에 (프로젝트 폴더나 D: 루트에 쌓지 말 것).
 
-## 설치 파일 (Setup)
-- **빌드하면 무조건 설치 버전(Setup.exe)도 함께 만들 것.**
-- easyinstall: `D:\coding\visualstudio\easyinstall\bin\Release\easyinstall.exe -i "<bin\Release 폴더>" -o "<프로젝트 폴더>\PassBkSetup.exe" -n "PassBk" -v "<버전>" -p "ai-open.kr" -m "passbk.exe"`
-- 출력명: `PassBkSetup.exe` + `PassBkSetup.zip` (릴리즈 때는 둘 다 올릴 것).
-- 현재 버전 Setup은 프로젝트 폴더에 둘 것. 옛날 버전은 지우고 최신 것만 남길 것.
+## 설치 파일 (`dist\`) 및 서버 배포
+- **빌드하면 무조건 `dist\`에 설치 파일과 압축본 2종(`PassBk_v<버전>_Setup.exe`, `PassBk_v<버전>_Setup.zip`)을 함께 만들 것** (포터블 생성 금지, 구버전 삭제).
+- 원스톱 패키징: `PassBk.exe` + `7za.exe`(PDB 제외) 스테이징 후 `& "D:\coding\visualstudio\package_dist.ps1" -InputPath "<스테이징_폴더>" -ProjectDir "D:\coding\visualstudio\passbk" -Name "PassBk" -Version "<버전>" -MainExe "PassBk.exe"`
+- **자동 업데이트 버전 동기화**: 버전을 올릴 때 `res\PassBk.rc`(`ProductVersion`)와 `src\ui\CrackPasswordDlg.cpp`의 `AiOpenUpdater::CheckAndUpdateAsync(..., L"passbk", L"PassBk", L"<버전>")` 버전을 함께 갱신할 것.
+- **통합 서버 배포 (`https://ai-open.kr/programs/`)**: `& "D:\coding\visualstudio\deploy_programs.ps1"` 실행하여 업로드·`index.html`·`versions.json` 자동 갱신.
 
 ## 동작 원리 (ZipRipper 방식)
 - John the Ripper는 Setup에 안 넣음 — 첫 사용 때 GitHub(openwall/john-packages)에서 `winX64_1_JtR.7z`를 받아 `%LOCALAPPDATA%\PassBk\John\`에 푼다 (약 28MB 다운로드, 122MB 전개).

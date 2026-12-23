@@ -1,4 +1,5 @@
 #include "CrackPasswordDlg.h"
+#include "../../../common/AiOpenUpdater.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -520,6 +521,9 @@ namespace PassBk
             }
             break;
         }
+        case IDC_CRACK_BTN_APP_UPDATE:
+            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.6");
+            break;
         case IDC_CRACK_BTN_CLOSE:
         case IDCANCEL:
             if (m_cracking)
