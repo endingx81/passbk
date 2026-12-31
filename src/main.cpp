@@ -33,16 +33,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int nCmdShow
 {
     InitCommonControls();
 
-    // 설치 프로그램(easyinstall)이 설치 중 "--register"를 실행한다.
-    // PassBk는 등록할 파일 연결/셸 확장이 없으므로 조용히 종료한다.
-    // (이것을 처리하지 않으면 설치 중에 암호 해제 창이 뜨고,
-    //  설치 완료 후 실행되는 인스턴스와 합쳐져 창이 2개가 된다.)
+    // 설치 프로그램(easyinstall)이 opt-in 패키징일 때 설치 중
+    // "--register", 제거 중 "--unregister"를 실행한다. PassBk는
+    // opt-in이 아니지만(호출 자체가 없음), 방어선으로 둘 다 창 없이
+    // 즉시 종료한다. (처리하지 않으면 설치/제거 중에 암호 해제
+    // 창이 먼저 뜨는 사고가 된다.)
     if (pCmdLine && *pCmdLine)
     {
         std::wstring args = pCmdLine;
         size_t a = args.find_first_not_of(L" \t\"");
         if (a != std::wstring::npos) args = args.substr(a);
-        if (args.rfind(L"--register", 0) == 0)
+        if (args.rfind(L"--register", 0) == 0 ||
+            args.rfind(L"--unregister", 0) == 0)
             return 0;
     }
 
