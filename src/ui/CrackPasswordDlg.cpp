@@ -401,6 +401,120 @@ namespace PassBk
         }
     }
 
+
+    // Blue square checkbox: native AUTOCHECKBOX behavior/state, custom
+    // paint only (blue fill + white Segoe MDL2 Assets check glyph
+    // U+E73E, indeterminate U+E73C, square corners, double-buffered).
+    // Radio buttons stay native.
+    LRESULT CALLBACK CheckboxSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
+        LPARAM lParam, UINT_PTR, DWORD_PTR)
+    {
+        if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_MOUSEMOVE && !GetPropW(hWnd, L"pbHover"))
+        {
+            SetPropW(hWnd, L"pbHover", (HANDLE)1);
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
+            TrackMouseEvent(&tme);
+            InvalidateRect(hWnd, NULL, FALSE);
+        }
+        else if (msg == WM_MOUSELEAVE)
+        {
+            RemovePropW(hWnd, L"pbHover");
+            InvalidateRect(hWnd, NULL, FALSE);
+        }
+        if (msg == WM_PAINT)
+        {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hWnd, &ps);
+            RECT rc;
+            GetClientRect(hWnd, &rc);
+            HDC mem = CreateCompatibleDC(hdc);
+            HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+            HBITMAP oldBmp = (HBITMAP)SelectObject(mem, bmp);
+            HBRUSH bg = CreateSolidBrush(RGB(255, 255, 255));
+            FillRect(mem, &rc, bg);
+            DeleteObject(bg);
+            UINT dpi = GetDpiForWindow(hWnd);
+            if (dpi == 0) dpi = 96;
+            int box = MulDiv(16, (int)dpi, 96);
+            int by = (rc.bottom - box) / 2;
+            RECT brc = { 0, by, box, by + box };
+            LRESULT state = SendMessageW(hWnd, BM_GETCHECK, 0, 0);
+            bool checked = state == BST_CHECKED || state == BST_INDETERMINATE;
+            bool enabled = IsWindowEnabled(hWnd) != FALSE;
+            bool hover = enabled && GetPropW(hWnd, L"pbHover") != NULL;
+            COLORREF fill = checked
+                ? (enabled ? kAccent : RGB(165, 190, 235))
+                : RGB(255, 255, 255);
+            COLORREF border = checked ? fill
+                : (hover ? RGB(156, 163, 175) : RGB(209, 213, 219));
+            HBRUSH br = CreateSolidBrush(fill);
+            HPEN pen = CreatePen(PS_SOLID, 1, border);
+            HBRUSH oldBr = (HBRUSH)SelectObject(mem, br);
+            HPEN oldPen = (HPEN)SelectObject(mem, pen);
+            Rectangle(mem, brc.left, brc.top, brc.right, brc.bottom);
+            SelectObject(mem, oldBr);
+            SelectObject(mem, oldPen);
+            DeleteObject(br);
+            DeleteObject(pen);
+            if (checked)
+            {
+                HFONT glyphFont = CreateFontW(-box, 0, 0, 0, FW_NORMAL,
+                    FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                    L"Segoe MDL2 Assets");
+                if (glyphFont)
+                {
+                    HGDIOBJ oldFont = SelectObject(mem, glyphFont);
+                    int oldBk = SetBkMode(mem, TRANSPARENT);
+                    COLORREF oldColor = SetTextColor(mem, RGB(255, 255, 255));
+                    const wchar_t* glyph = state == BST_CHECKED
+                        ? L"\uE73E" : L"\uE73C";
+                    RECT glyphRc = brc;
+                    DrawTextW(mem, glyph, 1, &glyphRc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    SetTextColor(mem, oldColor);
+                    SetBkMode(mem, oldBk);
+                    SelectObject(mem, oldFont);
+                    DeleteObject(glyphFont);
+                }
+            }
+            wchar_t text[128] = {};
+            GetWindowTextW(hWnd, text, 128);
+            RECT tr = rc;
+            tr.left = box + MulDiv(6, (int)dpi, 96);
+            SetBkMode(mem, TRANSPARENT);
+            SetTextColor(mem, enabled ? kText : kMuted);
+            HFONT hFont = (HFONT)SendMessageW(hWnd, WM_GETFONT, 0, 0);
+            HGDIOBJ oldFont = hFont ? SelectObject(mem, hFont) : NULL;
+            DrawTextW(mem, text, -1, &tr,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            if (oldFont) SelectObject(mem, oldFont);
+            if (GetFocus() == hWnd && enabled)
+            {
+                RECT fr = rc;
+                fr.left = box + MulDiv(4, (int)dpi, 96);
+                DrawFocusRect(mem, &fr);
+            }
+            BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, oldBmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            EndPaint(hWnd, &ps);
+            return 0;
+        }
+        LRESULT result = DefSubclassProc(hWnd, msg, wParam, lParam);
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+            msg == WM_KEYDOWN || msg == WM_KEYUP ||
+            msg == WM_SETFOCUS || msg == WM_KILLFOCUS ||
+            msg == WM_ENABLE || msg == BM_SETCHECK)
+        {
+            InvalidateRect(hWnd, NULL, FALSE);
+        }
+        return result;
+    }
+
     void CrackPasswordDlg::InitStyle()
     {
         Gdiplus::GdiplusStartupInput gdiplusInput;
@@ -447,6 +561,11 @@ namespace PassBk
             SetWindowSubclass(GetDlgItem(m_hDlg, id), StyleSubclassProc, 1, 2);
         SetWindowSubclass(GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST),
             StyleSubclassProc, 1, 3);
+        const int checkIds[] = { IDC_CRACK_CHK_DIGITS, IDC_CRACK_CHK_LOWER,
+            IDC_CRACK_CHK_UPPER, IDC_CRACK_CHK_SYMBOL };
+        for (int id : checkIds)
+            SetWindowSubclass(GetDlgItem(m_hDlg, id),
+                CheckboxSubclassProc, 2, 0);
 
         // Length edits: no native border (the parent draws the square
         // frame around them with padding, see PaintBackground).
@@ -1429,7 +1548,7 @@ namespace PassBk
         auto checkPassBk = [&]() {
             if (checkApp)
                 AiOpenUpdater::CheckAndUpdateAsync(
-                    m_hDlg, L"passbk", L"PassBk", L"1.4.3");
+                    m_hDlg, L"passbk", L"PassBk", L"1.4.4");
         };
         if (!m_checkError.empty())
         {

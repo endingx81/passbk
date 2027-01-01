@@ -278,3 +278,7 @@ John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP
 - 검증: MSBuild Release x64 경고/오류 없이 빌드(PassBk.exe 682,496 bytes), DesktopMCP로 격리 복사본(D:\tmp\passbk-v143-test) 실행 캡처 — 메인/무차별 모드/콤보 호버·드롭다운/버튼 호버/호버 해제/입력칸·체크박스·콤보 확대/최소화→복원(복원 전후 픽셀 차이 없음). 픽셀 샘플링으로 배경 #FFFFFF, 테두리 #E5E7EB, 보조 #6B7280, 본문 #1F2937, 콤보·진행바 #F4F5F7, 시작 버튼 #2563EB 확인. --register/--unregister 무음 종료 0 확인.
 - 패키징 opt-in 현황 유지: PassBk는 -Register 없이 패키징(호출 없음), 진입부 무음 처리는 방어선으로 유지. 설치 완료 전 창 없음.
 - Setup `dist\PassBk_v1.4.3_Setup.exe` 1,499,366 bytes SHA256 37576ef3..., zip 1,268,354 bytes 09981292.... programs 수동 병합 업로드(deploy_programs.ps1 미사용, 업로드 직전 최신 index/versions 재읽어 PassBk 항목만 교체·다른 14개 항목 보존), 구버전 v1.4.2 서버 파일 삭제, chmod 644, 라이브 200·크기·SHA-256·카드 v1.4.3 확인. 설치·실기 확인은 사용자 몫.
+
+## v1.4.4 체크박스 체크 글리프 교체 (2027-01-02)
+- 네이티브 체크박스 4개(숫자·소문자·대문자·기호)에 파란 채움 + 흰색 Segoe MDL2 Assets 체크 글리프 U+E73E(중앙·ClearType) 커스텀 페인트 적용. 중간 상태 U+E73C, 라디오 원 점은 네이티브 그대로, 더블 버퍼링, 기능·레이아웃·클릭 영역 무변경.
+- 검증: Release x64 빌드(PassBk.exe 684,544 bytes), 격리 복사본 실앱 캡처(사전/무차별 모드)+확대본으로 활성·비활성 체크 모양 직접 확인. 패키징 opt-in 아님(-Register 없음), PassBk.exe+7za.exe 스테이징. Setup 1,500,856 bytes SHA256 ed5107e8..., zip 1,269,365 bytes 32c9bb45.... programs 배포(최신 index/versions 병합, 수동 파일 보존, 구버전 삭제, chmod 644, 라이브 200·크기·해시 확인). 설치·실기 확인은 사용자 몫.
