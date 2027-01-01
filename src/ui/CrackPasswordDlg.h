@@ -35,6 +35,11 @@ namespace PassBk
         void OnInit();
         void OnCommand(WPARAM wParam);
         void OnTimer();
+        // v1.3.11 tailremote panel style (design only, no behavior change)
+        void InitStyle();
+        void PaintBackground(HDC hdc);
+        void DrawButtonItem(DRAWITEMSTRUCT* dis);
+        HBRUSH OnCtlColor(HDC hdc, HWND hCtrl, UINT msg);
         void OnDownloadMessage(WPARAM wParam, LPARAM lParam);
         void OnCrackUpdate();
 
@@ -56,6 +61,12 @@ namespace PassBk
         void StartJtrUpdate();
         std::wstring BuildCharset();
 
+        HFONT m_fontTitle = NULL;
+        HFONT m_fontCardTitle = NULL;
+        HFONT m_fontSemibold = NULL;
+        HBRUSH m_brushWhite = NULL;
+        HBRUSH m_brushField = NULL;
+        ULONG_PTR m_gdiplusToken = 0;
         HWND m_hParent = NULL;
         HWND m_hDlg = NULL;
         std::wstring m_archivePath;

@@ -41,3 +41,20 @@
 #define IDC_CRACK_BTN_UNLOCK_EXCEL    7030
 #define IDC_CRACK_BTN_APP_UPDATE        7031
 #define IDC_CRACK_BTN_UNLOCK_EZC        7032
+// Design (v1.3.11 tailremote panel style) static labels
+#define IDC_CRACK_LBL_TITLE             7040
+#define IDC_CRACK_LBL_SUBTITLE          7041
+#define IDC_CRACK_LBL_VERSION           7042
+#define IDC_CRACK_LBL_CARD_METHOD       7043
+#define IDC_CRACK_LBL_CARD_PROGRESS     7044
+#define IDC_CRACK_LBL_TARGET_CAP        7050
+#define IDC_CRACK_LBL_LENGTH_CAP        7051
+#define IDC_CRACK_LBL_TILDE             7052
+#define IDC_CRACK_LBL_JARI              7053
+#define IDC_CRACK_LBL_LEVEL_CAP         7054
+#define IDC_CRACK_LBL_GUESSES_CAP       7055
+#define IDC_CRACK_LBL_SPEED_CAP         7056
+#define IDC_CRACK_LBL_ELAPSED_CAP       7057
+#define IDC_CRACK_LBL_ETA_CAP           7058
+#define IDC_CRACK_LBL_FOUND_CAP         7059
+#define IDC_CRACK_LBL_JTR_CAP           7060
