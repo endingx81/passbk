@@ -258,3 +258,9 @@ John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP
 - 주의: 해시 추출 스플라이스 시 마커가 주석 내부 문자열과 겹쳐 헬퍼가 삭제된 사고 있었음(git HEAD에서 복원 후 재적용). 마커는 코드 줄 전체로 잡을 것.
 - Setup 1,483,180 bytes SHA256 bc197bce..., zip 1,256,039 bytes e757885b.... programs 수동 업로드, 구버전 삭제, chmod 644, 라이브 200/해시/카드 확인. 설치는 사용자 몫.
 
+## v1.4.1 (2027-01-01) ODF 실파일 규격 수정
+- v1.4.0 ODF 합성 샘플이 실제 규격과 달랐음: 실제 ODF 항목은 raw-DEFLATE 압축 후 암호화, 체크섬은 압축 스트림 첫 1024바이트, AES는 PKCS#7 패딩. v1.4.0 해제 파일 만들기는 실파일에서 실패했을 것.
+- 수정: PKCS#7 언패딩+체크섬(압축 스트림)+자체 InflateRaw(RFC1951) 후 manifest:size 검증. 해시 추출은 AES 암호문 1040바이트 이상 항목 선택(content.xml 우선), 미만이면 작은 문서 오류 안내. Blowfish 알고리즘명 urn 변형 허용. 최신 LibreOffice Argon2id+AES-GCM(wholesome, encrypted-package)과 OpenPGP 암호화는 미지원으로 명확히 안내(hashcat/John 모드 없음).
+- 검증: deflate-후-암호화 규격으로 샘플 재생성, 추출+hashcat 18400/18600 크랙+AES 해제 전부 성공, 전체 형식 크랙 재확인.
+- Setup 1,488,897 bytes SHA256 1d08ad2a..., zip 1,261,686 bytes 3a78be4a.... programs 교체, 라이브 200/해시 확인.
+
