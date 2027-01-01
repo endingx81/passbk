@@ -248,3 +248,13 @@ John the Ripper(1.9.1-ce) + hashcat(GPU)을 내장 드라이버로 사용해 ZIP
 - 단일 인스턴스 앱은 설치 중 실행되면 설정 창을 띄울 수 있으므로, 설치 중 앱을 실행해 검증/등록하는 방식은 금지한다. 검증은 --selftest 같은 창 없는 모드로 한다.
 - 이 규칙은 모든 프로그램 공통이다. (EasyCapture v1.0.0에서 설치 완료 전에 프로그램 창이 먼저 떠서 사용자가 지적함 — 반복되는 문제라 공통사항으로 기록)
 - **easyinstall의 `--register`/`--unregister` 자동 호출은 기본 꺼짐(opt-in)이다 (2026-12-31 사용자 결정, easyinstall v1.0.12).** 파일 연결·셸 메뉴 등록이 필요한 프로그램만 패키징 시 `package_dist.ps1 -Register`(또는 easyinstall CLI `--register 1`, GUI 체크박스)로 켠다. opt-in 현황: clearMax·easypic·easyzip(파일 연결/셸 메뉴), easycapture(시작프로그램 경로 갱신/해제), easyplayer(--unregister 파일 연결 정리). 나머지는 호출하지 않는다. 그래도 프로그램 진입부에서 `--register`/`--unregister`를 창 없이 처리하는 무음 처리는 방어선으로 유지한다.
+
+## v1.4.0 (2027-01-01) Office/ODF 형식 확장
+- 사용자 지시: "office라고 하니까 별거 없어보이자나, 최대한 늘려야지". 부제목 "Office"를 "Office 문서 (doc·xls·ppt·docx·xlsx·pptx) · ODF (odt·ods·odp)"로 구체화.
+- 구형 OLE: doc(WordDocument FIB+table stream), xls(FILEPASS), ppt(Current User->UserEditAtom->PersistDirectory->CryptSession10Container 0x2F14, 실패 시 헤더 스캔 폴백) 해시 추출 추가. simple RC4+MD5 $oldoffice$0/$1(hashcat 9700), RC4 CryptoAPI+SHA1 $3/$4(9800), 56비트 $5는 hashcat 모드 없음 -> John oldoffice로 라우팅(IsOfficeHash가 $5 제외). XOR 난독화는 크랙 가능한 해시가 없어 명확히 오류 표시.
+- OOXML: docm/xlsm/pptm/xlsb 확장자 추가(암호화 구조 동일), hashcat 9400(2007) 모드 화이트리스트 누락 수정.
+- ODF odt/ods/odp: manifest.xml encryption-data에서 $odf$ 해시 추출(libreoffice2john 방식), AES-256(hashcat 18400)/Blowfish(18600) GPU, John odf 폴백. 암호 해제 파일 만들기는 ODF 1.2 AES만(SHA256 시작키+PBKDF2-HMAC-SHA1+AES-CBC, 체크섬 검증, encryption-data 제거 후 7za update). Blowfish는 암호 찾기만, 해제 파일은 미지원 안내. 구형 doc/xls/ppt도 해제 파일 없이 찾은 암호로 원본 열기 안내.
+- 검증(D:\tmp\passbk-test140): msoffcrypto 실샘플 doc/xls/ppt CryptoAPI, docx/xlsx Agile+2007, 생성 pptx, 합성 OLE simple RC4 doc/xls + 56비트 doc, 생성 ODF AES odt/ods/odp + Blowfish odt. 해시 추출 전부 성공, hashcat 사전 크랙 전부 성공(9700/9800/9400/9600/18400/18600), 56비트는 John oldoffice, Blowfish는 John odf도 성공. ODF AES 해제 파일 content.xml 평문+encryption-data 제거 확인, 잘못된 암호 거부. XOR xls는 XOR 미지원 오류 확인. UI 캡처로 부제목 잘림 없음 확인.
+- 주의: 해시 추출 스플라이스 시 마커가 주석 내부 문자열과 겹쳐 헬퍼가 삭제된 사고 있었음(git HEAD에서 복원 후 재적용). 마커는 코드 줄 전체로 잡을 것.
+- Setup 1,483,180 bytes SHA256 bc197bce..., zip 1,256,039 bytes e757885b.... programs 수동 업로드, 구버전 삭제, chmod 644, 라이브 200/해시/카드 확인. 설치는 사용자 몫.
+

@@ -643,12 +643,80 @@ namespace PassBk
             return true;
         }
 
-        // Legacy .xls (RC4, no EncryptionInfo stream): scan the Workbook /
-        // Book stream for the FILEPASS record (BIFF type 0x2f) and extract
-        // the salt / verifier / verifierHash. Mirrors office2john.py
-        // find_rc4_passinfo_xls (simple RC4 header only; the CryptoAPI
-        // variant is rare for .xls and is not supported natively).
-        bool BuildRc4Hash(const std::vector<unsigned char>& wb, std::string& outHash)
+        // ---- Legacy Office (doc/xls/ppt, RC4) hash extraction ----
+        // Mirrors office2john.py (find_rc4_passinfo_xls/doc/ppt):
+        //  - simple RC4 + MD5 (40-bit): $oldoffice$0 (Excel) / $1 (Word)
+        //  - RC4 CryptoAPI + SHA-1: $oldoffice$3 (40-bit) / $4 (128-bit)
+        //    / $5 (56-bit, John only -- hashcat has no mode for it)
+        // XOR obfuscation has no crackable hash and is reported as such.
+
+        std::string OldOfficeHash(int typ, const unsigned char* salt,
+            const unsigned char* verifier, const unsigned char* verifierHash,
+            size_t verifierHashLen,
+            const unsigned char* secondBlock = NULL)
+        {
+            std::string h = "$oldoffice$" + std::to_string(typ) + "*" +
+                HexEncode(salt, 16) + "*" + HexEncode(verifier, 16) + "*" +
+                HexEncode(verifierHash, verifierHashLen);
+            if (typ == 3 && secondBlock)
+                h += "*" + HexEncode(secondBlock, 32);
+            return h;
+        }
+
+        // Parse an RC4 CryptoAPI encryption header (MS-OFFCRYPTO 2.3.5).
+        // p points at vMajor. On success typ/salt/verifier/verifierHash
+        // point into p and endOffset is the offset just past the
+        // verifier hash. secondBlockSource/secondBlockOffset locate the
+        // 32 ciphertext bytes appended for type 3 (40-bit) hashes.
+        bool ParseCryptoApiHeader(const unsigned char* p, size_t len,
+            int& typ, const unsigned char*& salt,
+            const unsigned char*& verifier,
+            const unsigned char*& verifierHash, size_t& endOffset,
+            std::wstring& outError)
+        {
+            if (len < 44) return false;
+            uint16_t vMajor = ReadU16(p);
+            uint16_t vMinor = ReadU16(p + 2);
+            if (vMajor < 2 || vMajor > 4 || vMinor != 2) return false;
+            uint32_t headerLength = ReadU32(p + 8);
+            if (headerLength < 32) return false;
+            uint32_t algId = ReadU32(p + 20);
+            uint32_t algHashId = ReadU32(p + 24);
+            uint32_t keySize = ReadU32(p + 28);
+            if (algId != 0x6801 || algHashId != 0x8004)
+            {
+                outError = L"지원하지 않는 구형 Office 암호화 알고리즘입니다.";
+                return false;
+            }
+            if (keySize == 0 || keySize == 40) typ = 3;
+            else if (keySize == 56) typ = 5;
+            else if (keySize == 128) typ = 4;
+            else
+            {
+                outError = L"지원하지 않는 구형 Office 키 크기입니다 (" +
+                    std::to_wstring(keySize) + L"비트).";
+                return false;
+            }
+            size_t pos = 12 + (size_t)headerLength;
+            if (len < pos + 4 + 16 + 16 + 4) return false;
+            uint32_t saltSize = ReadU32(p + pos); pos += 4;
+            if (saltSize != 16) return false;
+            if (len < pos + saltSize + 16 + 4) return false;
+            salt = p + pos; pos += saltSize;
+            verifier = p + pos; pos += 16;
+            uint32_t verifierHashSize = ReadU32(p + pos); pos += 4;
+            if (verifierHashSize != 20) return false;
+            if (len < pos + verifierHashSize) return false;
+            verifierHash = p + pos; pos += verifierHashSize;
+            endOffset = pos;
+            return true;
+        }
+
+        // Legacy .xls: scan the Workbook / Book stream for the FILEPASS
+        // record (BIFF type 0x2f). Handles simple RC4 and the CryptoAPI
+        // variant (the latter was rejected before v1.4.0).
+        bool ExtractXlsLegacyHash(const std::vector<unsigned char>& wb,
+            std::string& outHash, std::wstring& outError)
         {
             size_t pos = 0;
             while (pos + 4 <= wb.size())
@@ -661,31 +729,206 @@ namespace PassBk
                 {
                     const unsigned char* d = wb.data() + pos;
                     if (len == 4 || (len >= 6 && d[0] == 0 && d[1] == 0))
-                        return false; // XOR obfuscation, not a real password
+                    {
+                        outError = L"XOR 난독화 방식의 구형 엑셀 파일입니다. 암호 찾기로 풀 수 있는 형식이 아닙니다.";
+                        return false;
+                    }
                     if (len >= 54 && d[0] == 1 && d[1] == 0 && d[2] == 1 &&
                         d[3] == 0 && d[4] == 1 && d[5] == 0)
                     {
                         // Simple RC4 header: salt(16) verifier(16) hash(16)
-                        const unsigned char* salt = d + 6;
-                        const unsigned char* verifier = d + 22;
-                        const unsigned char* vhash = d + 38;
-                        outHash = "$oldoffice$0*" +
-                            HexEncode(salt, 16) + "*" +
-                            HexEncode(verifier, 16) + "*" +
-                            HexEncode(vhash, 16);
+                        outHash = OldOfficeHash(0, d + 6, d + 22, d + 38, 16);
                         return true;
                     }
-                    return false; // CryptoAPI RC4 variant: not supported
+                    if (len >= 6 && d[0] == 1 && d[1] == 0)
+                    {
+                        int typ = 0;
+                        const unsigned char *salt, *verifier, *vhash;
+                        size_t endOffset = 0;
+                        if (ParseCryptoApiHeader(d + 2, len - 2, typ,
+                                salt, verifier, vhash, endOffset, outError))
+                        {
+                            const unsigned char* second =
+                                (typ == 3 && wb.size() >= 1056)
+                                    ? wb.data() + 1024 : NULL;
+                            outHash = OldOfficeHash(typ, salt, verifier,
+                                vhash, 20, second);
+                            return true;
+                        }
+                        if (outError.empty())
+                            outError = L"구형 엑셀(RC4 CryptoAPI) 해시를 읽을 수 없습니다.";
+                        return false;
+                    }
+                    outError = L"구형 엑셀 암호화 형식을 읽을 수 없습니다.";
+                    return false;
                 }
                 pos += len;
             }
+            outError = L"암호가 걸려 있지 않은 엑셀 파일입니다.";
+            return false;
+        }
+
+        // Legacy .doc: FIB in the WordDocument stream says whether the
+        // document is encrypted and which table stream (0Table/1Table)
+        // starts with the encryption header.
+        bool ExtractDocLegacyHash(IStorage* st,
+            const std::vector<unsigned char>& wordDoc,
+            std::string& outHash, std::wstring& outError)
+        {
+            if (wordDoc.size() < 32 || ReadU16(wordDoc.data()) != 0xA5EC)
+            {
+                outError = L"워드 문서 형식을 읽을 수 없습니다.";
+                return false;
+            }
+            unsigned char flags = wordDoc[11];
+            bool fEncrypted = (flags & 1) != 0;
+            bool fWhichTblStm = (flags & 2) != 0;
+            bool fObfuscated = (flags & 128) != 0;
+            if (!fEncrypted)
+            {
+                outError = L"암호가 걸려 있지 않은 워드 파일입니다.";
+                return false;
+            }
+            if (fObfuscated)
+            {
+                outError = L"XOR 난독화 방식의 구형 워드 파일입니다. 암호 찾기로 풀 수 있는 형식이 아닙니다.";
+                return false;
+            }
+            std::vector<unsigned char> table;
+            if (!ReadOleStream(st, fWhichTblStm ? L"1Table" : L"0Table",
+                    table, (size_t)256 * 1024 * 1024))
+            {
+                outError = L"워드 테이블 스트림을 읽을 수 없습니다.";
+                return false;
+            }
+            if (table.size() < 52)
+            {
+                outError = L"구형 워드 암호화 정보를 읽을 수 없습니다.";
+                return false;
+            }
+            uint16_t vMajor = ReadU16(table.data());
+            uint16_t vMinor = ReadU16(table.data() + 2);
+            if (vMajor == 1 && vMinor == 1)
+            {
+                // Simple RC4: salt(16) verifier(16) hash(16) at offset 4.
+                outHash = OldOfficeHash(1, table.data() + 4,
+                    table.data() + 20, table.data() + 36, 16);
+                return true;
+            }
+            int typ = 0;
+            const unsigned char *salt, *verifier, *vhash;
+            size_t endOffset = 0;
+            if (ParseCryptoApiHeader(table.data(), table.size(), typ,
+                    salt, verifier, vhash, endOffset, outError))
+            {
+                const unsigned char* second =
+                    (typ == 3 && table.size() >= 544)
+                        ? table.data() + 512 : NULL;
+                outHash = OldOfficeHash(typ, salt, verifier, vhash, 20,
+                    second);
+                return true;
+            }
+            if (outError.empty())
+                outError = L"구형 워드(RC4) 해시를 읽을 수 없습니다.";
+            return false;
+        }
+
+        // Legacy .ppt: only RC4 CryptoAPI exists. The encryption header
+        // is the CryptSession10Container record reached via
+        // Current User -> UserEditAtom -> PersistDirectoryAtom.
+        bool ExtractPptLegacyHash(const std::vector<unsigned char>& curUser,
+            const std::vector<unsigned char>& ppt,
+            std::string& outHash, std::wstring& outError)
+        {
+            auto tryHeader = [&](const unsigned char* p, size_t len) -> bool
+            {
+                int typ = 0;
+                const unsigned char *salt, *verifier, *vhash;
+                size_t endOffset = 0;
+                std::wstring err;
+                if (!ParseCryptoApiHeader(p, len, typ, salt, verifier,
+                        vhash, endOffset, err))
+                    return false;
+                const unsigned char* second =
+                    (typ == 3 && ppt.size() >= 32) ? ppt.data() : NULL;
+                outHash = OldOfficeHash(typ, salt, verifier, vhash, 20,
+                    second);
+                return true;
+            };
+            bool chainOk = false;
+            if (curUser.size() >= 20)
+            {
+                uint32_t offsetToCurrentEdit = ReadU32(curUser.data() + 16);
+                size_t ue = offsetToCurrentEdit;
+                if (ue + 40 <= ppt.size() &&
+                    ReadU16(ppt.data() + ue + 2) == 0x0FF5 &&
+                    ReadU32(ppt.data() + ue + 4) == 32)
+                {
+                    uint32_t offsetPersistDirectory =
+                        ReadU32(ppt.data() + ue + 20);
+                    uint32_t encryptRef = ReadU32(ppt.data() + ue + 36);
+                    size_t pd = offsetPersistDirectory;
+                    if (pd + 8 <= ppt.size() &&
+                        ReadU16(ppt.data() + pd + 2) == 0x1772)
+                    {
+                        uint32_t recLen = ReadU32(ppt.data() + pd + 4);
+                        size_t pos = pd + 8;
+                        size_t end = pos + recLen;
+                        if (end > ppt.size()) end = ppt.size();
+                        uint32_t persistOffset = 0;
+                        bool found = false;
+                        while (pos + 4 <= end && !found)
+                        {
+                            uint32_t packed = ReadU32(ppt.data() + pos);
+                            pos += 4;
+                            uint32_t persistId = packed & 0xFFFFF;
+                            uint32_t cPersist = packed >> 20;
+                            for (uint32_t i = 0; i < cPersist; ++i)
+                            {
+                                if (pos + 4 > end) break;
+                                uint32_t off = ReadU32(ppt.data() + pos);
+                                pos += 4;
+                                if (persistId + i == encryptRef)
+                                {
+                                    persistOffset = off;
+                                    found = true;
+                                }
+                            }
+                        }
+                        if (found && persistOffset + 8 <= ppt.size() &&
+                            ReadU16(ppt.data() + persistOffset + 2) == 0x2F14)
+                        {
+                            size_t payload = persistOffset + 8;
+                            chainOk = tryHeader(ppt.data() + payload,
+                                ppt.size() - payload);
+                        }
+                    }
+                }
+            }
+            if (chainOk) return true;
+            // Fallback (office2john.py find_rc4_passinfo_ppt_bf): scan
+            // for a CryptoAPI header signature anywhere in the stream.
+            for (size_t i = 0; i + 128 <= ppt.size(); ++i)
+            {
+                const unsigned char* p = ppt.data() + i;
+                uint16_t vMajor = ReadU16(p);
+                if (vMajor < 2 || vMajor > 4 || ReadU16(p + 2) != 2)
+                    continue;
+                if (ReadU32(p + 16) != 0 || ReadU32(p + 20) != 0x6801 ||
+                    ReadU32(p + 24) != 0x8004)
+                    continue;
+                if (tryHeader(p, ppt.size() - i)) return true;
+            }
+            outError = L"암호가 걸려 있지 않거나 구형 파워포인트 암호화 정보를 읽을 수 없습니다.";
             return false;
         }
 
         // Native Office hash extraction (no Python, no office2john.py).
-        // Opens the OLE compound document with Windows structured storage,
-        // reads EncryptionInfo (Agile/2007) or, for legacy .xls, the
-        // Workbook FILEPASS record. Writes the clean hash to hashFile.
+        // Opens the OLE compound document with Windows structured storage
+        // and dispatches by stream name like office2john.py:
+        // EncryptionInfo (OOXML docx/xlsx/pptx + macro variants),
+        // Workbook/Book (.xls), WordDocument (.doc),
+        // PowerPoint Document (.ppt). Writes the clean hash to hashFile.
         bool ExtractOfficeHashNative(const std::wstring& filePath,
             const std::wstring& hashFile, std::wstring& outError)
         {
@@ -735,19 +978,34 @@ namespace PassBk
             }
             if (!ok && outError.empty())
             {
-                // Legacy .xls: no EncryptionInfo stream, look for FILEPASS.
-                std::vector<unsigned char> wb;
-                if (ReadOleStream(st, L"Workbook", wb) ||
-                    ReadOleStream(st, L"Book", wb))
+                // Legacy binary formats, dispatched by stream name.
+                std::vector<unsigned char> stream;
+                if (ReadOleStream(st, L"Workbook", stream,
+                        (size_t)256 * 1024 * 1024) ||
+                    ReadOleStream(st, L"Book", stream,
+                        (size_t)256 * 1024 * 1024))
                 {
-                    if (BuildRc4Hash(wb, hash))
-                        ok = true;
-                    else
-                        outError = L"구형 엑셀(RC4) 해시를 읽을 수 없습니다.";
+                    ok = ExtractXlsLegacyHash(stream, hash, outError);
+                }
+                else if (ReadOleStream(st, L"WordDocument", stream,
+                             (size_t)256 * 1024 * 1024))
+                {
+                    ok = ExtractDocLegacyHash(st, stream, hash, outError);
                 }
                 else
                 {
-                    outError = L"Office 해시를 추출할 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
+                    std::vector<unsigned char> curUser, ppt;
+                    if (ReadOleStream(st, L"Current User", curUser) &&
+                        ReadOleStream(st, L"PowerPoint Document", ppt,
+                            (size_t)512 * 1024 * 1024))
+                    {
+                        ok = ExtractPptLegacyHash(curUser, ppt, hash,
+                            outError);
+                    }
+                    else
+                    {
+                        outError = L"Office 해시를 추출할 수 없습니다. 암호가 걸려 있지 않거나 형식을 읽을 수 없습니다.";
+                    }
                 }
             }
             st->Release();
@@ -1546,11 +1804,15 @@ namespace PassBk
         // (MS-OFFCRYPTO Agile / ECMA-376 Standard), so one decrypt
         // path covers Excel, PowerPoint and Word (v1.3.9).
         std::wstring ext = LowerExt(filePath);
-        if (ext != L".xlsx" && ext != L".pptx" && ext != L".docx")
+        if (ext != L".xlsx" && ext != L".pptx" && ext != L".docx" &&
+            ext != L".xlsm" && ext != L".pptm" && ext != L".docm" &&
+            ext != L".xlsb")
         {
-            outError = (ext == L".xls")
-                ? L"구형 .xls 파일은 암호 해제를 지원하지 않습니다. .xlsx 파일만 가능합니다."
-                : L"엑셀(.xlsx)/파워포인트(.pptx)/워드(.docx) 파일만 암호 해제가 가능합니다.";
+            bool legacy = (ext == L".doc" || ext == L".xls" ||
+                           ext == L".ppt");
+            outError = legacy
+                ? L"구형 Office 파일(doc/xls/ppt)은 암호를 찾은 뒤 원래 파일로 열어서 사용하세요. 암호 해제 파일 만들기는 docx/xlsx/pptx만 가능합니다."
+                : L"워드(.docx)/엑셀(.xlsx)/파워포인트(.pptx) 파일만 암호 해제가 가능합니다.";
             return false;
         }
         // Output: "<stem>_암호해제<ext>" next to the original.
@@ -2098,6 +2360,352 @@ namespace PassBk
         return true;
     }
 
+    // ---- OpenDocument (.odt/.ods/.odp) support (v1.4.0) ----
+    // Hash extraction mirrors libreoffice2john.py: the encrypted
+    // content.xml entry's encryption-data in META-INF/manifest.xml
+    // becomes a $odf$ hash (hashcat 18400 AES / 18600 Blowfish, John
+    // "odf" format). Decryption supports the ODF 1.2 AES-256 profile.
+
+    namespace
+    {
+        struct OdfEntry
+        {
+            std::string path;
+            uint64_t size = 0;
+            bool encrypted = false;
+            std::string checksumType;
+            std::vector<unsigned char> checksum;
+            std::string algorithm;
+            std::vector<unsigned char> iv;
+            int iterationCount = 0;
+            std::vector<unsigned char> salt;
+            int keySize = 16;
+            std::string startKeyGen = "SHA1";
+        };
+
+        bool ParseOdfManifest(const std::string& xml,
+            std::vector<OdfEntry>& out)
+        {
+            size_t pos = 0;
+            while (true)
+            {
+                size_t fe = xml.find("file-entry", pos);
+                if (fe == std::string::npos) break;
+                size_t next = xml.find("file-entry", fe + 10);
+                std::string slice = xml.substr(fe,
+                    next == std::string::npos ? std::string::npos
+                                              : next - fe);
+                pos = fe + 10;
+                OdfEntry e;
+                if (!XmlAttr(slice, 0, "full-path", e.path)) continue;
+                size_t tagEnd = slice.find('>');
+                std::string sizeS;
+                if (tagEnd != std::string::npos &&
+                    XmlAttr(slice.substr(0, tagEnd), 0, "size", sizeS))
+                    e.size = strtoull(sizeS.c_str(), NULL, 10);
+                if (slice.find("encryption-data") != std::string::npos)
+                {
+                    e.encrypted = true;
+                    std::string v;
+                    if (XmlAttr(slice, 0, "checksum-type", v))
+                        e.checksumType = v;
+                    if (XmlAttr(slice, 0, "checksum", v))
+                        e.checksum = Base64Decode(v);
+                    if (XmlAttr(slice, 0, "algorithm-name", v))
+                        e.algorithm = v;
+                    if (XmlAttr(slice, 0, "initialisation-vector", v))
+                        e.iv = Base64Decode(v);
+                    if (XmlAttr(slice, 0, "iteration-count", v))
+                        e.iterationCount = atoi(v.c_str());
+                    if (XmlAttr(slice, 0, "salt", v))
+                        e.salt = Base64Decode(v);
+                    if (XmlAttr(slice, 0, "key-size", v))
+                        e.keySize = atoi(v.c_str());
+                    if (XmlAttr(slice, 0, "start-key-generation-name", v))
+                        e.startKeyGen = v;
+                }
+                out.push_back(e);
+            }
+            return !out.empty();
+        }
+
+        // Extract an ODF package to a fresh temp dir (7za). The caller
+        // owns tempDir; stale content is cleared first.
+        bool OdfExtractTemp(const std::wstring& filePath,
+            std::wstring& tempDir, std::wstring& outError)
+        {
+            wchar_t tempBase[MAX_PATH] = {};
+            GetTempPathW(MAX_PATH, tempBase);
+            tempDir = std::wstring(tempBase) + L"passbk_odf\\";
+            std::wstring cmd = L"cmd /c rmdir /s /q \"" + tempDir + L"\"";
+            STARTUPINFOW si = { sizeof(si) };
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi = { 0 };
+            std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+            buf.push_back(L'\0');
+            if (CreateProcessW(NULL, buf.data(), NULL, NULL, FALSE,
+                    CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+            {
+                WaitForSingleObject(pi.hProcess, INFINITE);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+            std::wstring err7z;
+            if (!SevenZipHelper::ExtractAll(filePath, tempDir, &err7z))
+            {
+                outError = L"ODF 파일 압축을 풀 수 없습니다: " + err7z;
+                return false;
+            }
+            return true;
+        }
+
+        std::vector<unsigned char> ReadBinaryFile(const std::wstring& path,
+            size_t maxBytes = (size_t)512 * 1024 * 1024)
+        {
+            std::ifstream f(path, std::ios::binary);
+            if (!f) return {};
+            f.seekg(0, std::ios::end);
+            std::streamoff n = f.tellg();
+            if (n <= 0 || (uint64_t)n > maxBytes) return {};
+            f.seekg(0, std::ios::beg);
+            std::vector<unsigned char> data((size_t)n);
+            f.read((char*)data.data(), n);
+            if (!f) return {};
+            return data;
+        }
+
+        bool WriteBinaryFile(const std::wstring& path,
+            const std::vector<unsigned char>& data)
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            if (!f) return false;
+            f.write((const char*)data.data(), (std::streamsize)data.size());
+            f.close();
+            return f.good();
+        }
+
+        // $odf$ hash from the content.xml entry, like libreoffice2john.py.
+        bool ExtractOdfHashNative(const std::wstring& filePath,
+            const std::wstring& hashFile, std::wstring& outError)
+        {
+            std::wstring tempDir;
+            if (!OdfExtractTemp(filePath, tempDir, outError)) return false;
+            std::string manifest =
+                ReadTextFile(tempDir + L"META-INF\\manifest.xml");
+            std::vector<OdfEntry> entries;
+            if (manifest.empty() || !ParseOdfManifest(manifest, entries))
+            {
+                outError = L"ODF 파일이 아니거나 manifest를 읽을 수 없습니다.";
+                return false;
+            }
+            const OdfEntry* content = NULL;
+            for (const auto& e : entries)
+                if (e.path == "content.xml") content = &e;
+            if (!content || !content->encrypted)
+            {
+                outError = L"암호가 걸려 있지 않은 ODF 파일입니다.";
+                return false;
+            }
+            int algType = -1, csType = -1, startType = -1;
+            if (content->algorithm.find("Blowfish CFB") != std::string::npos)
+                algType = 0;
+            else if (content->algorithm.find("aes256-cbc") != std::string::npos)
+                algType = 1;
+            std::string csUpper = content->checksumType;
+            std::string startUpper = content->startKeyGen;
+            for (auto& c : csUpper) c = (char)toupper((unsigned char)c);
+            for (auto& c : startUpper) c = (char)toupper((unsigned char)c);
+            if (csUpper.find("SHA256") != std::string::npos) csType = 1;
+            else if (csUpper.find("SHA1") != std::string::npos) csType = 0;
+            if (startUpper.find("SHA256") != std::string::npos) startType = 1;
+            else if (startUpper.find("SHA1") != std::string::npos) startType = 0;
+            if (algType < 0 || csType < 0 || csType != startType)
+            {
+                outError = L"지원하지 않는 ODF 암호화 방식입니다.";
+                return false;
+            }
+            std::vector<unsigned char> contentData =
+                ReadBinaryFile(tempDir + L"content.xml");
+            if (contentData.empty())
+            {
+                outError = L"ODF content.xml을 읽을 수 없습니다.";
+                return false;
+            }
+            if (contentData.size() > 1024) contentData.resize(1024);
+            std::string hash = "$odf$*" + std::to_string(algType) + "*" +
+                std::to_string(csType) + "*" +
+                std::to_string(content->iterationCount) + "*" +
+                std::to_string(content->keySize) + "*" +
+                HexEncode(content->checksum.data(),
+                    content->checksum.size()) + "*" +
+                std::to_string(content->iv.size()) + "*" +
+                HexEncode(content->iv.data(), content->iv.size()) + "*" +
+                std::to_string(content->salt.size()) + "*" +
+                HexEncode(content->salt.data(), content->salt.size()) +
+                "*0*" + HexEncode(contentData.data(), contentData.size());
+            if (!WriteTextFile(hashFile, hash + "\n"))
+            {
+                outError = L"해시 파일을 만들 수 없습니다: " + hashFile;
+                return false;
+            }
+            return true;
+        }
+
+        std::vector<unsigned char> HmacSha1(
+            const std::vector<unsigned char>& key,
+            const unsigned char* data, size_t len)
+        {
+            std::vector<unsigned char> k = key;
+            if (k.size() > 64) k = Sha1(k.data(), k.size());
+            k.resize(64, 0);
+            std::vector<unsigned char> inner(64 + len);
+            for (int i = 0; i < 64; ++i) inner[i] = k[i] ^ 0x36;
+            memcpy(inner.data() + 64, data, len);
+            std::vector<unsigned char> ih = Sha1(inner.data(), inner.size());
+            std::vector<unsigned char> outer(64 + ih.size());
+            for (int i = 0; i < 64; ++i) outer[i] = k[i] ^ 0x5c;
+            memcpy(outer.data() + 64, ih.data(), ih.size());
+            return Sha1(outer.data(), outer.size());
+        }
+
+        // PBKDF2-HMAC-SHA1 (the ODF key derivation function).
+        std::vector<unsigned char> Pbkdf2Sha1(
+            const std::vector<unsigned char>& password,
+            const std::vector<unsigned char>& salt, int iterations,
+            size_t keyLen)
+        {
+            std::vector<unsigned char> out;
+            uint32_t block = 1;
+            while (out.size() < keyLen)
+            {
+                std::vector<unsigned char> msg = salt;
+                msg.push_back((unsigned char)(block >> 24));
+                msg.push_back((unsigned char)(block >> 16));
+                msg.push_back((unsigned char)(block >> 8));
+                msg.push_back((unsigned char)block);
+                std::vector<unsigned char> u =
+                    HmacSha1(password, msg.data(), msg.size());
+                std::vector<unsigned char> t = u;
+                for (int i = 1; i < iterations; ++i)
+                {
+                    u = HmacSha1(password, u.data(), u.size());
+                    for (size_t j = 0; j < t.size(); ++j) t[j] ^= u[j];
+                }
+                out.insert(out.end(), t.begin(), t.end());
+                ++block;
+            }
+            out.resize(keyLen);
+            return out;
+        }
+    }
+
+    bool JohnCracker::DecryptOdfFile(const std::wstring& filePath,
+        const std::string& password, std::wstring& outNewPath,
+        std::wstring& outError)
+    {
+        outNewPath.clear();
+        std::wstring ext = LowerExt(filePath);
+        if (ext != L".odt" && ext != L".ods" && ext != L".odp")
+        {
+            outError = L"ODF 파일(odt/ods/odp)만 암호 해제가 가능합니다.";
+            return false;
+        }
+        size_t dot = filePath.find_last_of(L'.');
+        std::wstring stem = (dot == std::wstring::npos)
+            ? filePath : filePath.substr(0, dot);
+        std::wstring newPath = stem + L"_암호해제" + ext;
+        std::wstring tempDir;
+        if (!OdfExtractTemp(filePath, tempDir, outError)) return false;
+        std::string manifest =
+            ReadTextFile(tempDir + L"META-INF\\manifest.xml");
+        std::vector<OdfEntry> entries;
+        if (manifest.empty() || !ParseOdfManifest(manifest, entries))
+        {
+            outError = L"ODF 파일이 아니거나 manifest를 읽을 수 없습니다.";
+            return false;
+        }
+        // Start key: SHA-256 of the password bytes (ODF 1.2 AES profile).
+        std::vector<unsigned char> startKey = Sha256(
+            (const unsigned char*)password.data(), password.size());
+        std::vector<std::wstring> relPaths;
+        bool anyEncrypted = false;
+        for (const auto& e : entries)
+        {
+            if (!e.encrypted) continue;
+            anyEncrypted = true;
+            if (e.algorithm.find("aes256-cbc") == std::string::npos)
+            {
+                outError = L"구형 ODF(Blowfish) 파일은 암호를 찾은 뒤 원래 파일로 열어서 사용하세요. 암호 해제 파일 만들기는 AES 방식만 가능합니다.";
+                return false;
+            }
+            std::wstring rel(e.path.begin(), e.path.end());
+            for (auto& c : rel) if (c == L'/') c = L'\\';
+            std::vector<unsigned char> cipher =
+                ReadBinaryFile(tempDir + rel);
+            if (cipher.empty() || cipher.size() % 16 != 0 ||
+                e.iv.size() != 16)
+            {
+                outError = L"ODF 암호화 데이터를 읽을 수 없습니다.";
+                return false;
+            }
+            std::vector<unsigned char> key = Pbkdf2Sha1(startKey, e.salt,
+                e.iterationCount, (size_t)e.keySize);
+            std::vector<unsigned char> plain;
+            if (!AesCbcDecrypt(key.data(), key.size(), e.iv.data(),
+                    cipher.data(), cipher.size(), plain))
+            {
+                outError = L"ODF 복호화에 실패했습니다.";
+                return false;
+            }
+            if (e.size > 0 && plain.size() > e.size)
+                plain.resize((size_t)e.size);
+            // Checksum: SHA-256 of the first 1024 plaintext bytes.
+            size_t checkLen = plain.size() < 1024 ? plain.size() : 1024;
+            std::vector<unsigned char> digest =
+                Sha256(plain.data(), checkLen);
+            if (digest != e.checksum)
+            {
+                outError = L"암호가 맞지 않습니다. (찾은 암호로 복호화할 수 없습니다.)";
+                return false;
+            }
+            if (!WriteBinaryFile(tempDir + rel, plain))
+            {
+                outError = L"복호화한 파일을 쓸 수 없습니다.";
+                return false;
+            }
+            relPaths.push_back(rel);
+        }
+        if (!anyEncrypted)
+        {
+            outError = L"암호가 걸려 있지 않은 ODF 파일입니다.";
+            return false;
+        }
+        int removed = RemoveXmlElement(manifest, "manifest:encryption-data");
+        if (removed == 0)
+            removed = RemoveXmlElement(manifest, "encryption-data");
+        if (!WriteTextFile(tempDir + L"META-INF\\manifest.xml", manifest))
+        {
+            outError = L"manifest를 쓸 수 없습니다.";
+            return false;
+        }
+        relPaths.push_back(L"META-INF\\manifest.xml");
+        if (!CopyFileW(filePath.c_str(), newPath.c_str(), FALSE))
+        {
+            outError = L"파일을 복사할 수 없습니다.";
+            return false;
+        }
+        std::wstring err7z;
+        if (!SevenZipHelper::UpdateFiles(newPath, tempDir, relPaths, &err7z))
+        {
+            DeleteFileW(newPath.c_str());
+            outError = L"암호 해제 파일을 만드는 데 실패했습니다: " + err7z;
+            return false;
+        }
+        outNewPath = newPath;
+        return true;
+    }
+
     bool JohnCracker::ExtractHash(const std::wstring& archivePath,
         const std::wstring& hashFile, std::wstring& outError,
         const ProgressCallback& onProgress, const std::atomic<bool>* cancel)
@@ -2148,18 +2756,27 @@ namespace PassBk
             cmd = L"\"" + GetPerlDir() + L"\\portableshell.bat\" \"" +
                 runDir + L"\\" + tool + L"\" \"" + archivePath + L"\"";
         }
-        else if (ext == L".xlsx" || ext == L".xls" ||
-                 ext == L".pptx" || ext == L".docx")
+        else if (ext == L".doc" || ext == L".xls" || ext == L".ppt" ||
+                 ext == L".docx" || ext == L".xlsx" || ext == L".pptx" ||
+                 ext == L".docm" || ext == L".xlsm" || ext == L".pptm" ||
+                 ext == L".xlsb")
         {
-            // Office (Excel/PowerPoint/Word): native extraction via
-            // Windows structured storage (StgOpenStorage) -- no Python,
-            // no office2john.py. ExtractOfficeHashNative writes the
-            // hash file itself.
+            // Office documents: legacy binary (doc/xls/ppt) and OOXML
+            // (docx/xlsx/pptx + macro/binary variants). Native
+            // extraction via Windows structured storage
+            // (StgOpenStorage) -- no Python, no office2john.py.
+            // ExtractOfficeHashNative writes the hash file itself.
             return ExtractOfficeHashNative(archivePath, hashFile, outError);
+        }
+        else if (ext == L".odt" || ext == L".ods" || ext == L".odp")
+        {
+            // OpenDocument (LibreOffice/OpenOffice): native extraction
+            // from META-INF/manifest.xml, like libreoffice2john.py.
+            return ExtractOdfHashNative(archivePath, hashFile, outError);
         }
         else
         {
-            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/엑셀/파워포인트/워드/EasyCrypt만 가능).";
+            outError = L"지원하지 않는 형식입니다 (ZIP/RAR/7z/PDF/Office 문서 doc·xls·ppt·docx·xlsx·pptx/ODF odt·ods·odp/EasyCrypt만 가능).";
             return false;
         }
 
@@ -2402,6 +3019,7 @@ namespace PassBk
         std::string h(head);
         if (h.rfind("$office$", 0) == 0) return "office";
         if (h.rfind("$oldoffice$", 0) == 0) return "oldoffice";
+        if (h.rfind("$odf$", 0) == 0) return "odf";
         if (h.rfind("$pkzip$", 0) == 0) return "PKZIP";
         if (h.rfind("$rar5$", 0) == 0) return "RAR5";
         if (h.rfind("$rar$", 0) == 0) return "rar";

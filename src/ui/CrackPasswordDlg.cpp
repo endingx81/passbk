@@ -727,8 +727,22 @@ namespace PassBk
             ext = m_archivePath.substr(dot);
             for (auto& c : ext) c = towlower(c);
         }
-        return ext == L".xlsx" || ext == L".xls" ||
-               ext == L".pptx" || ext == L".docx";
+        return ext == L".doc" || ext == L".xls" || ext == L".ppt" ||
+               ext == L".docx" || ext == L".xlsx" || ext == L".pptx" ||
+               ext == L".docm" || ext == L".xlsm" || ext == L".pptm" ||
+               ext == L".xlsb";
+    }
+
+    bool CrackPasswordDlg::IsOdfFile() const
+    {
+        std::wstring ext;
+        size_t dot = m_archivePath.find_last_of(L'.');
+        if (dot != std::wstring::npos)
+        {
+            ext = m_archivePath.substr(dot);
+            for (auto& c : ext) c = towlower(c);
+        }
+        return ext == L".odt" || ext == L".ods" || ext == L".odp";
     }
 
     bool CrackPasswordDlg::IsEzcFile() const
@@ -764,22 +778,27 @@ namespace PassBk
                 for (auto& c : ext) c = towlower(c);
             }
             const wchar_t* label = L"엑셀 암호 해제";
-            if (ext == L".pptx") label = L"PPT 암호 해제";
-            else if (ext == L".docx") label = L"Word 암호 해제";
+            if (ext == L".pptx" || ext == L".ppt" || ext == L".pptm")
+                label = L"PPT 암호 해제";
+            else if (ext == L".docx" || ext == L".doc" || ext == L".docm")
+                label = L"Word 암호 해제";
+            else if (ext == L".odt" || ext == L".ods" || ext == L".odp")
+                label = L"ODF 암호 해제";
             SetWindowTextW(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
                 label);
         }
         bool ezc = IsEzcFile();
+        bool odf = IsOdfFile();
         ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
-            (!excel && !ezc) ? SW_SHOW : SW_HIDE);
+            (!excel && !ezc && !odf) ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
-            excel ? SW_SHOW : SW_HIDE);
+            (excel || odf) ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EZC),
             ezc ? SW_SHOW : SW_HIDE);
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_EXTRACT),
-            !excel && !ezc && m_found);
+            !excel && !ezc && !odf && m_found);
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL),
-            excel && m_found);
+            (excel || odf) && m_found);
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EZC),
             ezc && m_found);
     }
@@ -795,7 +814,7 @@ namespace PassBk
             wchar_t file[MAX_PATH] = {};
             OPENFILENAMEW ofn = { sizeof(ofn) };
             ofn.hwndOwner = m_hDlg;
-            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.pptx;*.docx;*.ezc)\0*.zip;*.rar;*.7z;*.pdf;*.xlsx;*.xls;*.pptx;*.docx;*.ezc\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Excel (*.xlsx;*.xls)\0*.xlsx;*.xls\0PowerPoint (*.pptx)\0*.pptx\0Word (*.docx)\0*.docx\0EasyCrypt (*.ezc)\0*.ezc\0모든 파일 (*.*)\0*.*\0";
+            ofn.lpstrFilter = L"지원 파일 (*.zip;*.rar;*.7z;*.pdf;*.doc;*.xls;*.ppt;*.docx;*.xlsx;*.pptx;*.odt;*.ods;*.odp;*.ezc)\0*.zip;*.rar;*.7z;*.pdf;*.doc;*.xls;*.ppt;*.docx;*.xlsx;*.pptx;*.docm;*.xlsm;*.pptm;*.xlsb;*.odt;*.ods;*.odp;*.ezc\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\07-Zip (*.7z)\0*.7z\0PDF (*.pdf)\0*.pdf\0Office 문서 (doc·xls·ppt·docx·xlsx·pptx)\0*.doc;*.xls;*.ppt;*.docx;*.xlsx;*.pptx;*.docm;*.xlsm;*.pptm;*.xlsb\0ODF 문서 (odt·ods·odp)\0*.odt;*.ods;*.odp\0EasyCrypt (*.ezc)\0*.ezc\0모든 파일 (*.*)\0*.*\0";
             ofn.lpstrFile = file;
             ofn.nMaxFile = MAX_PATH;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -940,8 +959,11 @@ namespace PassBk
             std::wstring newPath, err;
             EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_UNLOCK_EXCEL), FALSE);
             SetStatusText(L"암호 해제 중...");
-            bool ok = JohnCracker::DecryptOfficeFile(m_archivePath, pw,
-                newPath, err);
+            bool ok = IsOdfFile()
+                ? JohnCracker::DecryptOdfFile(m_archivePath, pw,
+                      newPath, err)
+                : JohnCracker::DecryptOfficeFile(m_archivePath, pw,
+                      newPath, err);
             UpdateResultButtons();
             if (ok)
             {
@@ -1021,7 +1043,7 @@ namespace PassBk
             break;
         }
         case IDC_CRACK_BTN_APP_UPDATE:
-            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.3.11");
+            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.4.0");
             break;
         case IDC_CRACK_BTN_CLOSE:
         case IDCANCEL:
@@ -1093,7 +1115,8 @@ namespace PassBk
         m_useHashcat = false;
         bool ezcHash = HashcatRunner::IsEzcHash(m_hashFile);
         bool gpuHash = HashcatRunner::IsPkzipHash(m_hashFile) ||
-            HashcatRunner::IsOfficeHash(m_hashFile) || ezcHash;
+            HashcatRunner::IsOfficeHash(m_hashFile) ||
+            HashcatRunner::IsOdfHash(m_hashFile) || ezcHash;
         if (gpuHash && !HashcatRunner::IsHashcatInstalled())
         {
             postStatus(L"hashcat (GPU) 다운로드 중... (첫 사용 시 1회, ~23MB)");

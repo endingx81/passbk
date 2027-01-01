@@ -425,8 +425,19 @@ namespace PassBk
         std::string first = ReadTextFileHc(hashFile);
         size_t nl = first.find('\n');
         if (nl != std::string::npos) first = first.substr(0, nl);
-        return first.find("$office$") != std::string::npos ||
-            first.find("$oldoffice$") != std::string::npos;
+        if (first.find("$office$") != std::string::npos) return true;
+        size_t p = first.find("$oldoffice$");
+        if (p == std::string::npos) return false;
+        // $oldoffice$5 (56-bit RC4) has no hashcat mode; John handles it.
+        return first.compare(p, 12, "$oldoffice$5") != 0;
+    }
+
+    bool HashcatRunner::IsOdfHash(const std::wstring& hashFile)
+    {
+        std::string first = ReadTextFileHc(hashFile);
+        size_t nl = first.find('\n');
+        if (nl != std::string::npos) first = first.substr(0, nl);
+        return first.find("$odf$") != std::string::npos;
     }
 
     bool HashcatRunner::IsEzcHash(const std::wstring& hashFile)
@@ -489,6 +500,7 @@ namespace PassBk
         std::string raw = ReadTextFileHc(hashFile);
         size_t ob = raw.find("$office$");
         if (ob == std::string::npos) ob = raw.find("$oldoffice$");
+        if (ob == std::string::npos) ob = raw.find("$odf$");
         if (ob != std::string::npos)
         {
             size_t oe = raw.find_first_of("\r\n", ob);
@@ -561,8 +573,9 @@ namespace PassBk
             if (!allDigits) continue;
             int mode = atoi(left.c_str());
             if (mode == 17200 || mode == 17210 || mode == 17220 || mode == 17225 ||
-                mode == 9500 || mode == 9600 || mode == 9700 || mode == 9800 ||
-                mode == 1710)
+                mode == 9400 || mode == 9500 || mode == 9600 ||
+                mode == 9700 || mode == 9800 ||
+                mode == 18400 || mode == 18600 || mode == 1710)
                 return mode;
         }
         return 0;
@@ -759,7 +772,9 @@ namespace PassBk
         // Cracked password line (Office): "$office$*...:password" or
         // "$oldoffice$*...:password". The hash itself has no ':' (it uses
         // '*' separators), so the password is after the last ':'.
-        if (line.rfind("$office$", 0) == 0 || line.rfind("$oldoffice$", 0) == 0)
+        if (line.rfind("$office$", 0) == 0 ||
+            line.rfind("$oldoffice$", 0) == 0 ||
+            line.rfind("$odf$", 0) == 0)
         {
             size_t cp = line.rfind(':');
             if (cp != std::string::npos && cp + 1 < line.size())
@@ -1110,6 +1125,7 @@ namespace PassBk
                 {
                     size_t ob = allOut.find("$office$");
                     if (ob == std::string::npos) ob = allOut.find("$oldoffice$");
+                    if (ob == std::string::npos) ob = allOut.find("$odf$");
                     if (ob != std::string::npos)
                     {
                         size_t eol = allOut.find('\n', ob);

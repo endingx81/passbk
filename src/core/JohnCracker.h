@@ -90,13 +90,24 @@ namespace PassBk
 
         // Decrypt an encrypted Office file with its (already found) open
         // password and write the unlocked copy to "<stem>_암호해제.<ext>"
-        // next to the original. Supports .xlsx/.pptx/.docx Agile (Office
+        // next to the original. Supports .docx/.xlsx/.pptx (+macro
+        // variants) Agile (Office
         // 2010+, MS-OFFCRYPTO Agile) and Office 2007 (CryptoAPI standard)
         // encryption, using
         // Windows BCrypt (SHA/AES) -- no Python, no Excel needed. Legacy .xls
         // (RC4) is NOT supported: decrypting it would require rewriting the
         // OLE compound file. Returns false with outError explaining why.
         static bool DecryptOfficeFile(const std::wstring& filePath,
+            const std::string& password, std::wstring& outNewPath,
+            std::wstring& outError);
+
+        // Decrypt an encrypted OpenDocument file (.odt/.ods/.odp) with
+        // its (already found) password and write the unlocked copy to
+        // "<stem>_암호해제.<ext>". Supports the ODF 1.2 AES-256 profile
+        // (SHA-256 start key + PBKDF2); the legacy Blowfish profile is
+        // reported as unsupported for decryption (password finding
+        // still works via hashcat 18600 / John odf).
+        static bool DecryptOdfFile(const std::wstring& filePath,
             const std::string& password, std::wstring& outNewPath,
             std::wstring& outError);
 

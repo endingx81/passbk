@@ -37,7 +37,11 @@ namespace PassBk
         // Is this a $pkzip$ (ZipCrypto) hash file? (first line prefix)
         static bool IsPkzipHash(const std::wstring& hashFile);
         // Is this an Office hash file ($office$ / $oldoffice$)?
+        // $oldoffice$5 (56-bit) has no hashcat mode and returns false
+        // so it stays on John the Ripper.
         static bool IsOfficeHash(const std::wstring& hashFile);
+        // Is this an OpenDocument hash file ($odf$...)?
+        static bool IsOdfHash(const std::wstring& hashFile);
         // Is this an EasyCrypt hash file ("$ezc$<sha512hex>:<salthex>",
         // written by JohnCracker::ExtractHash for .ezc files)?
         static bool IsEzcHash(const std::wstring& hashFile);
@@ -50,7 +54,8 @@ namespace PassBk
         static bool CleanHashForHashcat(const std::wstring& hashFile,
             const std::wstring& outCleanFile, std::wstring& outError);
         // Run "hashcat --identify" and return the first matching mode:
-        // PKZIP 17200/17210/17220/17225, Office 9500/9600/9700/9800,
+        // PKZIP 17200/17210/17220/17225, Office 9400/9500/9600/9700/9800,
+        // ODF 18400/18600,
         // EasyCrypt 1710. Returns 0 when none matches. (EasyCrypt hashes
         // skip this: WorkerMain fixes mode 1710 directly, since --identify
         // also lists other salted-SHA512 modes for the same hash shape.)
