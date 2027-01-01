@@ -39,7 +39,6 @@
 #define IDC_CRACK_BTN_CHECK_UPDATE      7028
 #define IDC_CRACK_BTN_UNPROTECT         7029
 #define IDC_CRACK_BTN_UNLOCK_EXCEL    7030
-#define IDC_CRACK_BTN_APP_UPDATE        7031
 #define IDC_CRACK_BTN_UNLOCK_EZC        7032
 // Design (v1.3.11 tailremote panel style) static labels
 #define IDC_CRACK_LBL_TITLE             7040

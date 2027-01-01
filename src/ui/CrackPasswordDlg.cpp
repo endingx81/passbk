@@ -377,7 +377,7 @@ namespace PassBk
             IDC_CRACK_BTN_DOWNLOAD_ROCKYOU, IDC_CRACK_BTN_EXTRACT,
             IDC_CRACK_BTN_UNLOCK_EXCEL, IDC_CRACK_BTN_UNLOCK_EZC,
             IDC_CRACK_BTN_CHECK_UPDATE, IDC_CRACK_BTN_UNPROTECT,
-            IDC_CRACK_BTN_APP_UPDATE, IDC_CRACK_BTN_START,
+            IDC_CRACK_BTN_START,
             IDC_CRACK_BTN_STOP, IDC_CRACK_BTN_CLOSE };
         for (int id : buttonIds)
             SetWindowSubclass(GetDlgItem(m_hDlg, id), StyleSubclassProc, 1, 1);
@@ -1042,9 +1042,6 @@ namespace PassBk
             }
             break;
         }
-        case IDC_CRACK_BTN_APP_UPDATE:
-            AiOpenUpdater::CheckAndUpdateAsync(m_hDlg, L"passbk", L"PassBk", L"1.4.1");
-            break;
         case IDC_CRACK_BTN_CLOSE:
         case IDCANCEL:
             if (m_cracking)
@@ -1341,8 +1338,9 @@ namespace PassBk
             SetStatusText(L"이미 확인/다운로드 중입니다.");
             return;
         }
+        m_unifiedUpdateCheck = true;
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_CHECK_UPDATE), FALSE);
-        SetStatusText(L"John the Ripper 최신 버전 확인 중...");
+        SetStatusText(L"업데이트 확인 중... (John the Ripper, PassBk)");
         m_checkThread = std::thread(&CrackPasswordDlg::CheckThreadMain, this);
     }
 
@@ -1376,17 +1374,28 @@ namespace PassBk
     {
         if (m_checkThread.joinable()) m_checkThread.join();
         EnableWindow(GetDlgItem(m_hDlg, IDC_CRACK_BTN_CHECK_UPDATE), TRUE);
+        // The single update button checks JtR first and PassBk second.
+        // Skipped only when the JtR update itself is about to start.
+        bool checkApp = m_unifiedUpdateCheck;
+        m_unifiedUpdateCheck = false;
+        auto checkPassBk = [&]() {
+            if (checkApp)
+                AiOpenUpdater::CheckAndUpdateAsync(
+                    m_hDlg, L"passbk", L"PassBk", L"1.4.2");
+        };
         if (!m_checkError.empty())
         {
             SetStatusText(m_checkError);
+            checkPassBk();
             return;
         }
         if (!m_updateAvailable)
         {
-            std::wstring msg = L"이미 최신 버전입니다 (";
+            std::wstring msg = L"John the Ripper는 이미 최신 버전입니다 (";
             msg += std::wstring(m_latestTag.begin(), m_latestTag.end());
             msg += L").";
             SetStatusText(msg);
+            checkPassBk();
             return;
         }
         std::string installed = JohnCracker::GetInstalledVersion();
@@ -1398,7 +1407,8 @@ namespace PassBk
         if (MessageBoxW(m_hDlg, q.c_str(), L"PassBk - John the Ripper 업데이트",
             MB_YESNO | MB_ICONQUESTION) != IDYES)
         {
-            SetStatusText(L"업데이트를 취소했습니다.");
+            SetStatusText(L"John the Ripper 업데이트를 취소했습니다.");
+            checkPassBk();
             return;
         }
         StartJtrUpdate();

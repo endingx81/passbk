@@ -107,6 +107,8 @@ namespace PassBk
         std::wstring m_updateUrl;
         std::wstring m_checkError;
         bool m_updateAvailable = false;
+        // One "업데이트 확인" button checks JtR first, then PassBk itself.
+        bool m_unifiedUpdateCheck = false;
         JohnCracker::Mode m_startMode = JohnCracker::Mode::Wordlist;
         // Parameters captured on the UI thread before the setup thread starts.
         std::wstring m_setupWordlist;

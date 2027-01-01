@@ -15,7 +15,7 @@ FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "암호 해제", IDC_CRACK_LBL_TITLE, 16, 10, 200, 16
     LTEXT           "ZIP · RAR · 7z · PDF · Office 문서 (doc·xls·ppt·docx·xlsx·pptx) · ODF (odt·ods·odp) · EasyCrypt", IDC_CRACK_LBL_SUBTITLE, 16, 28, 420, 11
-    RTEXT           "v1.4.1", IDC_CRACK_LBL_VERSION, 396, 13, 40, 11
+    RTEXT           "v1.4.2", IDC_CRACK_LBL_VERSION, 396, 13, 40, 11
 
     LTEXT           "대상 파일", IDC_CRACK_LBL_TARGET_CAP, 28, 57, 48, 11
     LTEXT           "파일을 선택하세요.", IDC_CRACK_LBL_TARGET, 84, 57, 256, 11, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
@@ -59,10 +59,9 @@ BEGIN
     CONTROL         "EasyCrypt 암호해제", IDC_CRACK_BTN_UNLOCK_EZC, "Button", BS_OWNERDRAW | WS_TABSTOP, 292, 336, 132, 17
 
     LTEXT           "John the Ripper", IDC_CRACK_LBL_JTR_CAP, 16, 366, 76, 11
-    LTEXT           "미설치", IDC_CRACK_LBL_JTR_VERSION, 96, 366, 138, 11, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
-    CONTROL         "업데이트 확인", IDC_CRACK_BTN_CHECK_UPDATE, "Button", BS_OWNERDRAW | WS_TABSTOP, 240, 363, 84, 17
+    LTEXT           "미설치", IDC_CRACK_LBL_JTR_VERSION, 96, 366, 228, 11, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
     CONTROL         "엑셀 보호 해제", IDC_CRACK_BTN_UNPROTECT, "Button", BS_OWNERDRAW | WS_TABSTOP, 332, 363, 104, 17
-    CONTROL         "PassBk 업데이트", IDC_CRACK_BTN_APP_UPDATE, "Button", BS_OWNERDRAW | WS_TABSTOP, 16, 386, 92, 18
+    CONTROL         "업데이트 확인", IDC_CRACK_BTN_CHECK_UPDATE, "Button", BS_OWNERDRAW | WS_TABSTOP, 16, 386, 92, 18
     CONTROL         "시작", IDC_CRACK_BTN_START, "Button", BS_OWNERDRAW | WS_TABSTOP, 268, 386, 64, 18
     CONTROL         "중지", IDC_CRACK_BTN_STOP, "Button", BS_OWNERDRAW | WS_TABSTOP, 340, 386, 52, 18
     CONTROL         "닫기", IDC_CRACK_BTN_CLOSE, "Button", BS_OWNERDRAW | WS_TABSTOP, 400, 386, 36, 18
@@ -70,8 +69,8 @@ END
 
 // Version Info
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,4,1,0
-PRODUCTVERSION  1,4,1,0
+FILEVERSION     1,4,2,0
+PRODUCTVERSION  1,4,2,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
 FILEFLAGS       VS_FF_DEBUG
@@ -88,12 +87,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "ai-open.kr"
             VALUE "FileDescription",  "PassBk Password Recovery"
-            VALUE "FileVersion",      "1.4.1.0"
+            VALUE "FileVersion",      "1.4.2.0"
             VALUE "InternalName",     "PassBk"
             VALUE "LegalCopyright",   "Copyright (C) 2026 ai-open.kr. All rights reserved."
             VALUE "OriginalFilename", "PassBk.exe"
             VALUE "ProductName",      "PassBk"
-            VALUE "ProductVersion",   "1.4.1.0"
+            VALUE "ProductVersion",   "1.4.2.0"
         END
     END
     BLOCK "VarFileInfo"
