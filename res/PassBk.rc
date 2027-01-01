@@ -15,7 +15,7 @@ FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "암호 해제", IDC_CRACK_LBL_TITLE, 16, 10, 200, 16
     LTEXT           "ZIP · RAR · 7z · PDF · Office 문서 (doc·xls·ppt·docx·xlsx·pptx) · ODF (odt·ods·odp) · EasyCrypt", IDC_CRACK_LBL_SUBTITLE, 16, 28, 420, 11
-    RTEXT           "v1.4.2", IDC_CRACK_LBL_VERSION, 396, 13, 40, 11
+    RTEXT           "v1.4.3", IDC_CRACK_LBL_VERSION, 396, 13, 40, 11
 
     LTEXT           "대상 파일", IDC_CRACK_LBL_TARGET_CAP, 28, 57, 48, 11
     LTEXT           "파일을 선택하세요.", IDC_CRACK_LBL_TARGET, 84, 57, 256, 11, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
@@ -34,9 +34,9 @@ BEGIN
     CONTROL         "대문자", IDC_CRACK_CHK_UPPER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 262, 184, 52, 12
     CONTROL         "기호", IDC_CRACK_CHK_SYMBOL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 318, 184, 42, 12
     LTEXT           "길이", IDC_CRACK_LBL_LENGTH_CAP, 28, 207, 28, 11
-    CONTROL         "", IDC_CRACK_EDT_MINLEN, "Edit", ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, 64, 205, 26, 10
+    CONTROL         "", IDC_CRACK_EDT_MINLEN, "Edit", ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, 64, 206, 26, 10
     LTEXT           "~", IDC_CRACK_LBL_TILDE, 98, 207, 10, 11, SS_CENTER
-    CONTROL         "", IDC_CRACK_EDT_MAXLEN, "Edit", ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, 116, 205, 26, 10
+    CONTROL         "", IDC_CRACK_EDT_MAXLEN, "Edit", ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, 116, 206, 26, 10
     LTEXT           "자리", IDC_CRACK_LBL_JARI, 150, 207, 24, 11
 
     LTEXT           "진행 상황", IDC_CRACK_LBL_CARD_PROGRESS, 28, 245, 100, 12
@@ -69,8 +69,8 @@ END
 
 // Version Info
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,4,2,0
-PRODUCTVERSION  1,4,2,0
+FILEVERSION     1,4,3,0
+PRODUCTVERSION  1,4,3,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
 FILEFLAGS       VS_FF_DEBUG
@@ -87,12 +87,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "ai-open.kr"
             VALUE "FileDescription",  "PassBk Password Recovery"
-            VALUE "FileVersion",      "1.4.2.0"
+            VALUE "FileVersion",      "1.4.3.0"
             VALUE "InternalName",     "PassBk"
             VALUE "LegalCopyright",   "Copyright (C) 2026 ai-open.kr. All rights reserved."
             VALUE "OriginalFilename", "PassBk.exe"
             VALUE "ProductName",      "PassBk"
-            VALUE "ProductVersion",   "1.4.2.0"
+            VALUE "ProductVersion",   "1.4.3.0"
         END
     END
     BLOCK "VarFileInfo"

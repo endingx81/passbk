@@ -146,6 +146,7 @@ namespace PassBk
         if (m_fontSemibold) { DeleteObject(m_fontSemibold); m_fontSemibold = NULL; }
         if (m_brushWhite) { DeleteObject(m_brushWhite); m_brushWhite = NULL; }
         if (m_brushField) { DeleteObject(m_brushField); m_brushField = NULL; }
+        if (m_brushCombo) { DeleteObject(m_brushCombo); m_brushCombo = NULL; }
         if (m_gdiplusToken) { Gdiplus::GdiplusShutdown(m_gdiplusToken); m_gdiplusToken = 0; }
         if (!m_hashFile.empty())
         {
@@ -208,25 +209,26 @@ namespace PassBk
     }
 
     // ------------------------------------------------------------------
-    // v1.3.11 design: tailremote panel style (white background, rounded
-    // cards, blue primary button, Segoe UI). Design only -- no behavior
-    // change. Rounded corners are drawn with GDI+ anti-aliasing and a
-    // 0.5px inset so edges do not stair-step. Input boxes (the length
-    // edits) are inset inside their rounded frame with padding on every
-    // side, so the square native EDIT window never covers/clips the
-    // rounded border (the "textbox corners look cut off" issue).
+    // v1.4.3 design: clearMax v1.46 standard (white background, square
+    // corners radius 0, no shadow, white cards with a light border,
+    // body #1F2937, secondary #6B7280, small gray section titles, blue
+    // primary button, white normal buttons, white inputs, combo
+    // #F4F5F7). Design only -- no behavior/layout/click-area change.
+    // Input boxes (the length edits) stay inset inside their frame.
     // ------------------------------------------------------------------
     namespace
     {
-        const COLORREF kText = RGB(24, 27, 33);       // #181B21
-        const COLORREF kMuted = RGB(112, 118, 129);   // #707681
-        const COLORREF kAccent = RGB(52, 124, 243);   // #347CF3
-        const COLORREF kBorder = RGB(221, 225, 232);  // #DDE1E8
-        const COLORREF kField = RGB(247, 248, 250);   // #F7F8FA
-        const COLORREF kFieldBorder = RGB(227, 231, 238);
+        const COLORREF kText = RGB(31, 41, 55);       // #1F2937
+        const COLORREF kMuted = RGB(107, 114, 128);   // #6B7280
+        const COLORREF kAccent = RGB(37, 99, 235);    // #2563EB
+        const COLORREF kBorder = RGB(229, 231, 235);  // #E5E7EB
+        const COLORREF kField = RGB(255, 255, 255);   // white inputs
+        const COLORREF kFieldBorder = RGB(229, 231, 235);
+        const COLORREF kCombo = RGB(244, 245, 247);   // #F4F5F7
 
         void RoundedPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r, float radius)
         {
+            if (radius <= 0.01f) { path.Reset(); path.AddRectangle(r); return; }
             float d = radius * 2.0f;
             if (d > r.Width) d = r.Width;
             if (d > r.Height) d = r.Height;
@@ -290,6 +292,19 @@ namespace PassBk
                     return TRUE;
                 }
             }
+            else if (refData == 3 && msg == WM_MOUSEMOVE &&
+                !GetPropW(hWnd, L"pbHover"))
+            {
+                SetPropW(hWnd, L"pbHover", (HANDLE)1);
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
+                TrackMouseEvent(&tme);
+                InvalidateRect(hWnd, NULL, FALSE);
+            }
+            else if (refData == 3 && msg == WM_MOUSELEAVE)
+            {
+                RemovePropW(hWnd, L"pbHover");
+                InvalidateRect(hWnd, NULL, FALSE);
+            }
             else if ((refData == 2 || refData == 3) &&
                 (msg == WM_SETFOCUS || msg == WM_KILLFOCUS))
             {
@@ -303,10 +318,11 @@ namespace PassBk
             LRESULT result = DefSubclassProc(hWnd, msg, wParam, lParam);
             if (refData == 3 && msg == WM_PAINT)
             {
-                // The native combo box ignores a window region and
-                // paints square corners. Overlay: fill the area
-                // outside the rounded rect with the card background,
-                // then stroke the rounded border on top.
+                // The native closed combo ignores WM_CTLCOLOR and
+                // paints white. Repaint the closed area square with
+                // the clearMax combo fill #F4F5F7, its text, a
+                // chevron and the border (accent while focused).
+                // Geometry/click area are the native ones, unchanged.
                 RECT rc;
                 GetClientRect(hWnd, &rc);
                 int itemH = (int)SendMessageW(hWnd, CB_GETITEMHEIGHT, 0, 0);
@@ -314,27 +330,71 @@ namespace PassBk
                 if (closedH > rc.bottom) closedH = rc.bottom;
                 UINT dpi = GetDpiForWindow(hWnd);
                 float scale = (dpi ? dpi : 96) / 96.0f;
+                bool enabled = IsWindowEnabled(hWnd) != FALSE;
+                bool focused = GetFocus() == hWnd;
+                bool hover = enabled && GetPropW(hWnd, L"pbHover") != NULL;
                 HDC hdc = GetDC(hWnd);
+                RECT closed = { 0, 0, rc.right, closedH };
+                HBRUSH fill = CreateSolidBrush(hover
+                    ? RGB(233, 235, 239) : kCombo);
+                FillRect(hdc, &closed, fill);
+                DeleteObject(fill);
+                // Selected text, vertically centered.
+                std::wstring text;
+                int sel = (int)SendMessageW(hWnd, CB_GETCURSEL, 0, 0);
+                if (sel >= 0)
+                {
+                    int len = (int)SendMessageW(hWnd, CB_GETLBTEXTLEN,
+                        (WPARAM)sel, 0);
+                    if (len > 0)
+                    {
+                        text.assign((size_t)len + 1, L'\0');
+                        SendMessageW(hWnd, CB_GETLBTEXT, (WPARAM)sel,
+                            (LPARAM)text.data());
+                        text.resize((size_t)len);
+                    }
+                }
+                int btnW = closedH;
+                RECT textRc = { (int)(6.0f * scale), 0,
+                    rc.right - btnW - (int)(2.0f * scale), closedH };
+                HFONT hFont = (HFONT)SendMessageW(hWnd, WM_GETFONT, 0, 0);
+                HGDIOBJ oldFont = hFont ? SelectObject(hdc, hFont) : NULL;
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, enabled ? kText : kMuted);
+                DrawTextW(hdc, text.c_str(), -1, &textRc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                if (oldFont) SelectObject(hdc, oldFont);
+                // Chevron in the dropdown-button area.
                 Gdiplus::Graphics g(hdc);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                float cx = (float)rc.right - btnW / 2.0f;
+                float cy = closedH / 2.0f;
+                float hw = 4.0f * scale, hh = 2.5f * scale;
+                Gdiplus::Pen chev(enabled
+                        ? Gdiplus::Color(255, 107, 114, 128)
+                        : Gdiplus::Color(255, 156, 163, 175),
+                    1.4f * scale);
+                chev.SetStartCap(Gdiplus::LineCapRound);
+                chev.SetEndCap(Gdiplus::LineCapRound);
+                Gdiplus::PointF pts[3] = {
+                    { cx - hw, cy - hh }, { cx, cy + hh },
+                    { cx + hw, cy - hh } };
+                g.DrawLines(&chev, pts, 3);
                 g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
                 Gdiplus::RectF r(0.5f, 0.5f, (float)rc.right - 1.0f,
                     (float)closedH - 1.0f);
-                Gdiplus::GraphicsPath corners;
-                corners.SetFillMode(Gdiplus::FillModeAlternate);
-                corners.AddRectangle(Gdiplus::RectF(0, 0,
-                    (float)rc.right, (float)closedH));
-                Gdiplus::GraphicsPath rounded;
-                RoundedPath(rounded, r, 8.0f * scale);
-                corners.AddPath(&rounded, FALSE);
-                Gdiplus::SolidBrush card(Gdiplus::Color(255, 255, 255, 255));
-                g.FillPath(&card, &corners);
-                bool focused = GetFocus() == hWnd;
-                Gdiplus::Pen pen(focused
-                        ? Gdiplus::Color(255, 52, 124, 243)
-                        : Gdiplus::Color(255, 221, 225, 232),
-                    focused ? 1.5f * scale : 1.0f);
-                g.DrawPath(&pen, &rounded);
+                Gdiplus::GraphicsPath square;
+                RoundedPath(square, r, 0.0f);
+                Gdiplus::Pen pen(focused && enabled
+                        ? Gdiplus::Color(255, 37, 99, 235)
+                        : Gdiplus::Color(255, 229, 231, 235),
+                    focused && enabled ? 1.5f * scale : 1.0f);
+                g.DrawPath(&pen, &square);
+                if (focused && enabled)
+                {
+                    RECT fr = { 2, 2, rc.right - btnW - 1, closedH - 2 };
+                    DrawFocusRect(hdc, &fr);
+                }
                 ReleaseDC(hWnd, hdc);
             }
             return result;
@@ -347,6 +407,7 @@ namespace PassBk
         Gdiplus::GdiplusStartup(&m_gdiplusToken, &gdiplusInput, NULL);
         m_brushWhite = CreateSolidBrush(RGB(255, 255, 255));
         m_brushField = CreateSolidBrush(kField);
+        m_brushCombo = CreateSolidBrush(kCombo);
 
         UINT dpi = GetDpiForWindow(m_hDlg);
         if (dpi == 0) dpi = 96;
@@ -357,7 +418,7 @@ namespace PassBk
                 face);
         };
         m_fontTitle = makeFont(14, FW_SEMIBOLD, L"Segoe UI Semibold");
-        m_fontCardTitle = makeFont(10, FW_SEMIBOLD, L"Segoe UI Semibold");
+        m_fontCardTitle = makeFont(9, FW_SEMIBOLD, L"Segoe UI Semibold");
         m_fontSemibold = makeFont(9, FW_SEMIBOLD, L"Segoe UI Semibold");
         SendDlgItemMessageW(m_hDlg, IDC_CRACK_LBL_TITLE, WM_SETFONT,
             (WPARAM)m_fontTitle, TRUE);
@@ -387,17 +448,17 @@ namespace PassBk
         SetWindowSubclass(GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST),
             StyleSubclassProc, 1, 3);
 
-        // Length edits: no native border (the parent draws the rounded
+        // Length edits: no native border (the parent draws the square
         // frame around them with padding, see PaintBackground).
         for (int id : { IDC_CRACK_EDT_MINLEN, IDC_CRACK_EDT_MAXLEN })
             SendDlgItemMessageW(m_hDlg, id, EM_SETMARGINS,
                 EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(2, 2));
 
         // Progress bar: unthemed so the accent color applies; it sits
-        // inset inside the rounded track drawn by the parent.
+        // inset inside the square track drawn by the parent.
         HWND hProg = GetDlgItem(m_hDlg, IDC_CRACK_PROG_BAR);
         SetWindowTheme(hProg, L"", L"");
-        SendMessageW(hProg, PBM_SETBKCOLOR, 0, (LPARAM)RGB(238, 241, 245));
+        SendMessageW(hProg, PBM_SETBKCOLOR, 0, (LPARAM)kCombo);
         SendMessageW(hProg, PBM_SETBARCOLOR, 0, (LPARAM)kAccent);
 
         // Owner-draw buttons cannot carry BS_DEFPUSHBUTTON; keep Enter
@@ -422,59 +483,54 @@ namespace PassBk
         // Cards (DLU rects matching the .rc layout).
         const int cards[][4] = {
             { 16, 46, 436, 80 }, { 16, 88, 436, 228 }, { 16, 236, 436, 354 } };
-        Gdiplus::SolidBrush shadow(Gdiplus::Color(22, 24, 32, 48));
         Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
-        Gdiplus::Pen border(Gdiplus::Color(255, 221, 225, 232), 1.0f);
+        Gdiplus::Pen border(Gdiplus::Color(255, 229, 231, 235), 1.0f);
         for (auto& c : cards)
         {
             Gdiplus::RectF r = DluRect(m_hDlg, c[0], c[1], c[2], c[3]);
-            Gdiplus::RectF sr = r;
-            sr.Y += 2.0f * scale;
-            FillRound(g, sr, 10.0f * scale, shadow);
-            FillRound(g, r, 10.0f * scale, white);
-            StrokeRound(g, r, 10.0f * scale, border);
+            FillRound(g, r, 0.0f, white);
+            StrokeRound(g, r, 0.0f, border);
         }
 
         // Divider between wordlist and brute-force sections.
         RECT div = { 28, 177, 424, 177 };
         MapDialogRect(m_hDlg, &div);
-        Gdiplus::Pen divider(Gdiplus::Color(255, 231, 234, 240), 1.0f);
+        Gdiplus::Pen divider(Gdiplus::Color(255, 229, 231, 235), 1.0f);
         g.DrawLine(&divider, (float)div.left, (float)div.top + 0.5f,
             (float)div.right, (float)div.top + 0.5f);
 
         // Read-only fields behind the target path / found password.
-        Gdiplus::SolidBrush field(Gdiplus::Color(255, 247, 248, 250));
-        Gdiplus::Pen fieldBorder(Gdiplus::Color(255, 227, 231, 238), 1.0f);
+        Gdiplus::SolidBrush field(Gdiplus::Color(255, 255, 255, 255));
+        Gdiplus::Pen fieldBorder(Gdiplus::Color(255, 229, 231, 235), 1.0f);
         const int fields[][4] = { { 78, 53, 346, 73 }, { 82, 336, 284, 353 } };
         for (auto& f : fields)
         {
             Gdiplus::RectF r = DluRect(m_hDlg, f[0], f[1], f[2], f[3]);
-            FillRound(g, r, 8.0f * scale, field);
-            StrokeRound(g, r, 8.0f * scale, fieldBorder);
+            FillRound(g, r, 0.0f, field);
+            StrokeRound(g, r, 0.0f, fieldBorder);
         }
 
         // Length edit frames. The EDIT windows (64..90 / 116..142 DLU,
         // 205..215 DLU) are inset 4 DLU horizontally and 3 DLU
         // vertically inside these frames, with white parent background
-        // showing as padding, so the rounded corners are never covered
-        // by the square edit window.
+        // showing as padding around the square edit window.
         const int editFrames[][4] = { { 60, 202, 94, 218 }, { 112, 202, 146, 218 } };
         const int editIds[] = { IDC_CRACK_EDT_MINLEN, IDC_CRACK_EDT_MAXLEN };
         for (int i = 0; i < 2; ++i)
         {
             Gdiplus::RectF r = DluRect(m_hDlg, editFrames[i][0],
                 editFrames[i][1], editFrames[i][2], editFrames[i][3]);
-            FillRound(g, r, 8.0f * scale, white);
+            FillRound(g, r, 0.0f, white);
             bool focused = GetFocus() == GetDlgItem(m_hDlg, editIds[i]);
             Gdiplus::Pen pen(focused
-                    ? Gdiplus::Color(255, 52, 124, 243)
-                    : Gdiplus::Color(255, 221, 225, 232),
+                    ? Gdiplus::Color(255, 37, 99, 235)
+                    : Gdiplus::Color(255, 229, 231, 235),
                 focused ? 1.5f * scale : 1.0f);
-            StrokeRound(g, r, 8.0f * scale, pen);
+            StrokeRound(g, r, 0.0f, pen);
         }
 
-        // Combo border: rounded frame exactly around the (region-
-        // clipped) combo box, accent while it has focus.
+        // Combo border: square frame exactly around the combo box,
+        // accent while it has focus.
         {
             HWND hCmb = GetDlgItem(m_hDlg, IDC_CRACK_CMB_WORDLIST);
             RECT rc;
@@ -487,16 +543,16 @@ namespace PassBk
                 (float)closedH - 1.0f);
             bool focused = GetFocus() == hCmb;
             Gdiplus::Pen pen(focused
-                    ? Gdiplus::Color(255, 52, 124, 243)
-                    : Gdiplus::Color(255, 221, 225, 232),
+                    ? Gdiplus::Color(255, 37, 99, 235)
+                    : Gdiplus::Color(255, 229, 231, 235),
                 focused ? 1.5f * scale : 1.0f);
-            StrokeRound(g, r, 8.0f * scale, pen);
+            StrokeRound(g, r, 0.0f, pen);
         }
 
         // Progress track (native bar inset inside it).
-        Gdiplus::SolidBrush track(Gdiplus::Color(255, 238, 241, 245));
+        Gdiplus::SolidBrush track(Gdiplus::Color(255, 244, 245, 247));
         Gdiplus::RectF tr = DluRect(m_hDlg, 28, 261, 424, 272);
-        FillRound(g, tr, 5.5f * scale, track);
+        FillRound(g, tr, 0.0f, track);
     }
 
     void CrackPasswordDlg::DrawButtonItem(DRAWITEMSTRUCT* dis)
@@ -508,15 +564,12 @@ namespace PassBk
         Gdiplus::RectF r((float)rc.left + 0.5f, (float)rc.top + 0.5f,
             (float)(rc.right - rc.left) - 1.0f,
             (float)(rc.bottom - rc.top) - 1.0f);
-        float radius = 8.0f * scale;
+        float radius = 0.0f;
 
         bool disabled = (dis->itemState & ODS_DISABLED) != 0;
         bool pressed = (dis->itemState & ODS_SELECTED) != 0;
         bool hover = GetPropW(dis->hwndItem, L"pbHover") != NULL;
         bool primary = dis->CtlID == IDC_CRACK_BTN_START;
-        bool soft = dis->CtlID == IDC_CRACK_BTN_EXTRACT ||
-            dis->CtlID == IDC_CRACK_BTN_UNLOCK_EXCEL ||
-            dis->CtlID == IDC_CRACK_BTN_UNLOCK_EZC;
 
         Gdiplus::Graphics g(dis->hDC);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -525,39 +578,28 @@ namespace PassBk
         COLORREF textColor = kText;
         if (primary)
         {
-            Gdiplus::Color top = disabled ? Gdiplus::Color(255, 185, 203, 232)
-                : pressed ? Gdiplus::Color(255, 39, 104, 216)
-                : hover ? Gdiplus::Color(255, 58, 130, 246)
-                        : Gdiplus::Color(255, 45, 117, 240);   // #2D75F0
-            Gdiplus::Color bottom = disabled ? Gdiplus::Color(255, 185, 203, 232)
-                : pressed ? Gdiplus::Color(255, 47, 118, 232)
-                : hover ? Gdiplus::Color(255, 74, 141, 248)
-                        : Gdiplus::Color(255, 58, 130, 246);   // #3A82F6
-            Gdiplus::LinearGradientBrush grad(r, top, bottom,
-                Gdiplus::LinearGradientModeVertical);
-            FillRound(g, r, radius, grad);
+            Gdiplus::Color fill = disabled ? Gdiplus::Color(255, 147, 178, 242)
+                : pressed ? Gdiplus::Color(255, 29, 78, 216)   // #1D4ED8
+                : hover ? Gdiplus::Color(255, 59, 118, 246)
+                        : Gdiplus::Color(255, 37, 99, 235);    // #2563EB
+            Gdiplus::SolidBrush brush(fill);
+            FillRound(g, r, radius, brush);
             textColor = RGB(255, 255, 255);
         }
         else
         {
-            Gdiplus::Color fill = disabled ? Gdiplus::Color(255, 247, 248, 250)
-                : soft ? (pressed ? Gdiplus::Color(255, 207, 226, 253)
-                          : hover ? Gdiplus::Color(255, 225, 237, 254)
-                                  : Gdiplus::Color(255, 234, 242, 254))
-                       : (pressed ? Gdiplus::Color(255, 231, 239, 252)
-                          : hover ? Gdiplus::Color(255, 242, 246, 253)
-                                  : Gdiplus::Color(255, 255, 255, 255));
+            Gdiplus::Color fill = disabled ? Gdiplus::Color(255, 244, 245, 247)
+                : pressed ? Gdiplus::Color(255, 233, 235, 239)
+                : hover ? Gdiplus::Color(255, 244, 245, 247)
+                        : Gdiplus::Color(255, 255, 255, 255);
             Gdiplus::SolidBrush brush(fill);
             FillRound(g, r, radius, brush);
-            Gdiplus::Pen pen(soft && !disabled
-                    ? Gdiplus::Color(255, 199, 220, 251)
-                    : hover && !disabled
-                        ? Gdiplus::Color(255, 201, 214, 234)
-                        : Gdiplus::Color(255, 221, 225, 232),
+            Gdiplus::Pen pen(hover && !disabled
+                    ? Gdiplus::Color(255, 209, 213, 219)
+                    : Gdiplus::Color(255, 229, 231, 235),
                 1.0f);
             StrokeRound(g, r, radius, pen);
-            textColor = disabled ? RGB(166, 173, 184)
-                : soft ? kAccent : kText;
+            textColor = disabled ? RGB(156, 163, 175) : kText;
         }
 
         wchar_t text[128] = {};
@@ -577,10 +619,10 @@ namespace PassBk
             fr.Inflate(-inset, -inset);
             Gdiplus::Pen focusPen(primary
                     ? Gdiplus::Color(255, 255, 255, 255)
-                    : Gdiplus::Color(255, 52, 124, 243),
+                    : Gdiplus::Color(255, 37, 99, 235),
                 1.0f);
             focusPen.SetDashStyle(Gdiplus::DashStyleDot);
-            StrokeRound(g, fr, radius - inset, focusPen);
+            StrokeRound(g, fr, 0.0f, focusPen);
         }
     }
 
@@ -588,10 +630,15 @@ namespace PassBk
     {
         int id = GetDlgCtrlID(hCtrl);
         bool inField = id == IDC_CRACK_LBL_TARGET || id == IDC_CRACK_LBL_FOUND;
-        SetBkColor(hdc, inField ? kField : RGB(255, 255, 255));
+        bool inCombo = id == IDC_CRACK_CMB_WORDLIST ||
+            msg == WM_CTLCOLORLISTBOX;
+        SetBkColor(hdc, inCombo ? kCombo
+            : inField ? kField : RGB(255, 255, 255));
         bool muted = false;
         switch (id)
         {
+        case IDC_CRACK_LBL_CARD_METHOD:
+        case IDC_CRACK_LBL_CARD_PROGRESS:
         case IDC_CRACK_LBL_SUBTITLE:
         case IDC_CRACK_LBL_VERSION:
         case IDC_CRACK_LBL_TARGET_CAP:
@@ -615,7 +662,8 @@ namespace PassBk
         if (msg == WM_CTLCOLORBTN && !IsWindowEnabled(hCtrl))
             muted = true;
         SetTextColor(hdc, muted ? kMuted : kText);
-        return inField ? m_brushField : m_brushWhite;
+        return inCombo ? m_brushCombo
+            : inField ? m_brushField : m_brushWhite;
     }
 
     void CrackPasswordDlg::OnInit()
@@ -1381,7 +1429,7 @@ namespace PassBk
         auto checkPassBk = [&]() {
             if (checkApp)
                 AiOpenUpdater::CheckAndUpdateAsync(
-                    m_hDlg, L"passbk", L"PassBk", L"1.4.2");
+                    m_hDlg, L"passbk", L"PassBk", L"1.4.3");
         };
         if (!m_checkError.empty())
         {

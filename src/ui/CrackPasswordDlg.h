@@ -35,7 +35,7 @@ namespace PassBk
         void OnInit();
         void OnCommand(WPARAM wParam);
         void OnTimer();
-        // v1.3.11 tailremote panel style (design only, no behavior change)
+        // v1.4.3 clearMax v1.46 standard (design only, no behavior change)
         void InitStyle();
         void PaintBackground(HDC hdc);
         void DrawButtonItem(DRAWITEMSTRUCT* dis);
@@ -67,6 +67,7 @@ namespace PassBk
         HFONT m_fontSemibold = NULL;
         HBRUSH m_brushWhite = NULL;
         HBRUSH m_brushField = NULL;
+        HBRUSH m_brushCombo = NULL;
         ULONG_PTR m_gdiplusToken = 0;
         HWND m_hParent = NULL;
         HWND m_hDlg = NULL;
